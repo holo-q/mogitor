@@ -10,7 +10,22 @@
 use crate::time::Mono;
 
 /// Decay constant. e-folding time of the heat signal.
-pub const TAU_SECS: f64 = 90.0;
+///
+/// Sized for "what am I working on *today*?" not "what just fired this
+/// second." After one TAU the contribution of an event is at 1/e ≈ 36.8%;
+/// after three TAUs it's effectively gone. TAU = 4h means:
+///   commit  30m ago → 88% of original heat
+///   commit  2h ago  → 60%
+///   commit  4h ago  → 37%
+///   commit  8h ago  → 13%
+///   commit 12h ago  → 5%
+///   commit  1d ago  → 0.2%
+///
+/// The flash-pulse visualization (ARCHITECTURE.md tui §) uses
+/// `last_event_at` and its own short fade window (~2.5s), so a long heat
+/// TAU does not blunt the live "row just fired" feel. Sparklines also
+/// have their own ring-buffer window (5 min) independent of TAU.
+pub const TAU_SECS: f64 = 4.0 * 60.0 * 60.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Heat {

@@ -113,16 +113,25 @@ impl Worktree {
         }
     }
 
-    /// Fold a heat-bearing event into `heat` + `spark`.
-    /// `weight == 0.0` is fine; spark still records one tick (caller decides
-    /// whether to call this — events with weight 0 don't).
+    /// Fold a heat-bearing event into `heat` + `spark`. `last_event_at` /
+    /// `last_event_wall` are *only* updated for `weight > 0` events — the
+    /// "last meaningful activity" the row represents.
+    ///
+    /// Reconciliation events (DiffStatChanged, UpstreamCounted, WatchDegraded,
+    /// the discovery prologue itself) are weight-0 because they describe
+    /// *current state*, not *something that just happened*. Letting them
+    /// stamp `last_event_wall = now` would pollute the "last commit" column
+    /// of `mogitor list` and the flash-fade pulse in the TUI: every clean
+    /// repo would look like it just lit up at startup. Skipping the update
+    /// preserves the timestamp of the last real event (HeadMoved, IndexChanged,
+    /// WorkTreeTouched, …) — which is what every consumer actually wants.
     pub(crate) fn record_activity(&mut self, weight: f64, mono: Mono, wall: Wall) {
         if weight > 0.0 {
             self.heat.add(weight, mono);
             self.spark.push(1, mono);
+            self.last_event_at = mono;
+            self.last_event_wall = wall;
         }
-        self.last_event_at = mono;
-        self.last_event_wall = wall;
     }
 
     /// Insert a held lock if not already present.
