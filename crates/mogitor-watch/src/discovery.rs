@@ -90,6 +90,12 @@ pub(crate) const PRUNE_DIRS: &[&[u8]] = &[
     b".gradle",
     b".m2",
     b"bower_components",
+    // Data / reference dumps and scratch dirs. Almost never source-of-truth
+    // code; almost always huge churning subtrees that drown the leaderboard
+    // with WorkTreeTouched noise. Pruned at every depth.
+    b"training",
+    b"references",
+    b"tmp",
 ];
 
 /// Walk a single root once; emit one `WorktreeDiscovered` per resolved
