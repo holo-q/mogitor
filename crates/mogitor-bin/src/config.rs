@@ -16,7 +16,7 @@ use std::time::Duration;
 use anyhow::Context;
 use serde::Deserialize;
 
-use crate::cli::{Cli, Cmd, HeadlessArgs, LiveArgs, ReplayArgs, Tier2Cli};
+use crate::cli::{Cli, Cmd, HeadlessArgs, ListArgs, LiveArgs, ReplayArgs, Tier2Cli};
 use crate::paths;
 
 /// Disk schema. Every field is optional so a partial config is valid.
@@ -70,12 +70,19 @@ pub struct ResolvedAnalyze {
     pub log: PathBuf,
 }
 
+pub struct ResolvedList {
+    pub roots: Vec<PathBuf>,
+    pub git_call_timeout: Duration,
+    pub git_global_concurrency: usize,
+}
+
 /// Top-level merged shape. The bin entry inspects `which` to dispatch.
 pub enum Resolved {
     Live(ResolvedLive),
     Replay(ResolvedReplay),
     Headless(ResolvedHeadless),
     Analyze(ResolvedAnalyze),
+    List(ResolvedList),
 }
 
 /// Path of the config file to be used.
@@ -126,6 +133,28 @@ pub fn resolve(cli: Cli, file: FileConfig, cwd: PathBuf) -> Resolved {
             git_global_concurrency,
         )),
         Cmd::Analyze(args) => Resolved::Analyze(ResolvedAnalyze { log: args.log }),
+        Cmd::List(args) => Resolved::List(resolve_list(
+            args,
+            &file,
+            cwd,
+            git_call_timeout,
+            git_global_concurrency,
+        )),
+    }
+}
+
+fn resolve_list(
+    args: ListArgs,
+    file: &FileConfig,
+    cwd: PathBuf,
+    git_call_timeout: Duration,
+    git_global_concurrency: usize,
+) -> ResolvedList {
+    let roots = pick_roots(args.root, &file.roots, cwd);
+    ResolvedList {
+        roots,
+        git_call_timeout,
+        git_global_concurrency,
     }
 }
 

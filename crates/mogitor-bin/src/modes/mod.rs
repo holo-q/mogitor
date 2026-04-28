@@ -12,5 +12,6 @@
 
 pub mod analyze;
 pub mod headless;
+pub mod list;
 pub mod live;
 pub mod replay;

@@ -67,7 +67,12 @@ pub struct ResolvedWorktree {
 /// never legitimately contains a tracked `.git`. If a user genuinely needs
 /// to monitor a vendored repo under one of these, they can lower the prune
 /// in `WatchOpts` (TODO; not configurable yet).
-const PRUNE_DIRS: &[&[u8]] = &[
+///
+/// Shared with `tier2`, which uses the same list to drop noisy
+/// `WorkTreeTouched` events. The two contexts are aligned by intent: dirs
+/// we never want to descend into during discovery are also dirs we never
+/// want to emit edit-heat for.
+pub(crate) const PRUNE_DIRS: &[&[u8]] = &[
     b"node_modules",
     b"target",
     b"dist",
@@ -303,6 +308,23 @@ async fn resolve(git: &BoundedClient, candidate: &Path) -> Option<ResolvedWorktr
             return None;
         }
     };
+
+    // Submodule post-filter (non-negotiable #3). A submodule's `.git` file
+    // points into the superproject's `<common>/modules/<name>`. The cheap
+    // pre-filter (visitor: any path component == "modules") only catches
+    // `.git` entries that live inside a `modules/` directory, which is the
+    // less-common case. Most submodules have their `.git` file at the
+    // worktree root (e.g. `<super>/sub/.git`); only the *gitdir it points to*
+    // sits under `modules/`. Catch that here, after rev-parse has resolved it.
+    if triplet
+        .absolute_gitdir
+        .starts_with(triplet.git_common_dir.join("modules"))
+    {
+        debug!(target: "mogitor::watch::discovery",
+            ?candidate, gitdir = ?triplet.absolute_gitdir,
+            "skipping submodule (gitdir under <common>/modules)");
+        return None;
+    }
 
     // is_linked = the gitdir is *not* directly inside the toplevel/.git path.
     // We compute this off the triplet rather than re-stat'ing, which would race.

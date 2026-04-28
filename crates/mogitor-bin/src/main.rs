@@ -92,5 +92,11 @@ async fn main() -> Result<()> {
             modes::replay::run(modes::replay::ReplayOpts { log: r.log }, cancel).await
         }
         Resolved::Analyze(r) => modes::analyze::run(modes::analyze::AnalyzeOpts { log: r.log }).await,
+        Resolved::List(r) => modes::list::run(modes::list::ListOpts {
+            roots: r.roots,
+            git_call_timeout: r.git_call_timeout,
+            git_global_concurrency: r.git_global_concurrency,
+        })
+        .await,
     }
 }

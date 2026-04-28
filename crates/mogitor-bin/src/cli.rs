@@ -47,6 +47,9 @@ pub enum Cmd {
     Replay(ReplayArgs),
     /// Headless live mode: Watch + Recorder, no TUI. Sidecar logger.
     Headless(HeadlessArgs),
+    /// Print every discovered worktree (full path, branch, bare/linked) and exit.
+    /// No TUI, no recorder, no watchers — just discovery.
+    List(ListArgs),
     /// Stub: produce a stdout report from a JSONL trace. Real impl is future work.
     Analyze(AnalyzeArgs),
 }
@@ -92,6 +95,13 @@ pub struct HeadlessArgs {
 pub struct AnalyzeArgs {
     /// Path to a JSONL log to analyze.
     pub log: PathBuf,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct ListArgs {
+    /// Roots to scan for `.git` entries. Repeatable. Defaults to `cwd`.
+    #[arg(long = "root", value_name = "PATH")]
+    pub root: Vec<PathBuf>,
 }
 
 /// CLI mirror of [`mogitor_watch::Tier2Mode`]. We don't `use` the watch enum

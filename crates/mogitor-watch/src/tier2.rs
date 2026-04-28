@@ -14,10 +14,12 @@
 //!     events into `WorkTreeTouched` batches.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ignore::WalkBuilder;
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use ignore::Match;
 use mogitor_domain::{WatchDegradeReason, now_wall};
 use mogitor_event::{Event, EventKind};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
@@ -25,8 +27,89 @@ use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
-use crate::discovery::ResolvedWorktree;
+use crate::discovery::{PRUNE_DIRS, ResolvedWorktree};
 use crate::opts::Tier2Mode;
+
+/// Editor temp-file suffixes we never want to surface as edit heat.
+/// Vim swap files, emacs autosave, generic backup tildes, OS index files.
+const EDITOR_TEMP_SUFFIXES: &[&[u8]] = &[
+    b".swp", b".swo", b".swn",
+    b"~",
+    b".tmp",
+];
+
+/// Editor temp file prefixes (lockfiles, partials).
+const EDITOR_TEMP_PREFIXES: &[&[u8]] = &[
+    b".#",      // emacs lockfiles
+    b"#",       // emacs autosave (#name#)
+    b".~lock.", // libreoffice
+    b"~$",      // ms office
+];
+
+/// Exact filenames that are pure noise.
+const EDITOR_TEMP_EXACT: &[&[u8]] = &[
+    b".DS_Store",
+    b"Thumbs.db",
+    b"4913", // vim's atomic-write probe file
+];
+
+/// Decide whether a notify event path should be dropped before it ever
+/// reaches the debounce buffer. The chain is short-circuit: cheapest checks
+/// first, gitignore last (it does suffix-trie work).
+fn should_drop_event(p: &Path, wt: &ResolvedWorktree, gi: &Gitignore) -> bool {
+    // 1. Inside this worktree's gitdir — that's tier-1's job.
+    if p.starts_with(&wt.gitdir) { return true; }
+    // 2. Inside the common gitdir (relevant for linked worktrees, where
+    //    `wt.gitdir` is `<repo>/.git/worktrees/<name>` and the shared refs/
+    //    objects live in `<repo>/.git`).
+    if wt.common_dir != wt.gitdir && p.starts_with(&wt.common_dir) {
+        return true;
+    }
+    // 3. Any path component that matches the shared waste list (target/,
+    //    node_modules/, .venv/, dist/, …). Catches every depth, not just
+    //    the toplevel — a vendored `target/` deep inside a workspace is
+    //    still pruned.
+    for c in p.components() {
+        let bytes = c.as_os_str().as_encoded_bytes();
+        if PRUNE_DIRS.contains(&bytes) {
+            return true;
+        }
+    }
+    // 4. Editor temp / lock / OS-index files.
+    if let Some(name) = p.file_name() {
+        let bytes = name.as_encoded_bytes();
+        if EDITOR_TEMP_EXACT.contains(&bytes) {
+            return true;
+        }
+        if EDITOR_TEMP_SUFFIXES.iter().any(|s| bytes.ends_with(s)) {
+            return true;
+        }
+        if EDITOR_TEMP_PREFIXES.iter().any(|s| bytes.starts_with(s)) {
+            return true;
+        }
+    }
+    // 5. Repo's own .gitignore. Pass `false` for is_dir — we don't stat
+    //    here; this is the path that misses dir-only globs (rare in real
+    //    `.gitignore`s) but never costs us a syscall per event.
+    if let Some(top) = wt.toplevel.as_deref() {
+        let rel = p.strip_prefix(top).unwrap_or(p);
+        if matches!(gi.matched(rel, false), Match::Ignore(_)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Build a `Gitignore` matcher rooted at `top` from the worktree's
+/// `<top>/.gitignore` plus `<gitdir>/info/exclude`. Nested gitignores in
+/// subdirectories are not loaded (would require walking the tree); the
+/// PRUNE_DIRS backstop covers the most common nested ignores anyway.
+fn build_gitignore(top: &Path, gitdir: &Path) -> Gitignore {
+    let mut b = GitignoreBuilder::new(top);
+    let _ = b.add(top.join(".gitignore"));
+    let _ = b.add(gitdir.join("info").join("exclude"));
+    b.build().unwrap_or_else(|_| Gitignore::empty())
+}
 
 pub fn spawn(
     wt: ResolvedWorktree,
@@ -103,6 +186,7 @@ async fn run(
         return;
     }
 
+    let gitignore = build_gitignore(top, &wt.gitdir);
     let mut buffered: HashSet<PathBuf> = HashSet::new();
 
     loop {
@@ -127,8 +211,7 @@ async fn run(
                 match res {
                     Ok(e) => {
                         for p in e.paths {
-                            // Ignore events under the gitdir — those are tier1's job.
-                            if p.starts_with(&wt.gitdir) { continue; }
+                            if should_drop_event(&p, wt, &gitignore) { continue; }
                             buffered.insert(p);
                         }
                     }
@@ -182,6 +265,7 @@ async fn run_polling(
     let Some(top) = wt.toplevel.as_ref() else {
         return;
     };
+    let gitignore = build_gitignore(top, &wt.gitdir);
     let mut last_seen: std::collections::HashMap<PathBuf, std::time::SystemTime> =
         std::collections::HashMap::new();
     let mut iv = tokio::time::interval(Duration::from_millis(500));
@@ -195,7 +279,7 @@ async fn run_polling(
                     let mut rd = rd;
                     while let Ok(Some(entry)) = rd.next_entry().await {
                         let p = entry.path();
-                        if p.starts_with(&wt.gitdir) { continue; }
+                        if should_drop_event(&p, wt, &gitignore) { continue; }
                         if let Ok(meta) = entry.metadata().await
                             && let Ok(m) = meta.modified()
                         {
