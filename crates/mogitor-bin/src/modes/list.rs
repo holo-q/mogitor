@@ -128,27 +128,23 @@ fn print_table(core: &AppCore, roots: &[PathBuf], now: Mono) {
         .map(|w| w.branch.as_deref().unwrap_or("-").chars().count())
         .max()
         .unwrap_or(6)
-        .max(6)
-        .min(20);
+        .clamp(6, 20);
+
+    let dash6 = "-".repeat(6);
+    let dash_path = "-".repeat(path_w);
+    let dash_branch = "-".repeat(branch_w);
+    let dash10 = "-".repeat(10);
 
     println!(
-        "{:>6}  {:<path_w$}  {:<branch_w$}  {:>10}  {}",
+        "{:>6}  {:<path_w$}  {:<branch_w$}  {:>10}  changes",
         "heat",
         "path",
         "branch",
         "last",
-        "changes",
         path_w = path_w,
         branch_w = branch_w,
     );
-    println!(
-        "{}  {}  {}  {}  {}",
-        "-".repeat(6),
-        "-".repeat(path_w),
-        "-".repeat(branch_w),
-        "-".repeat(10),
-        "-------"
-    );
+    println!("{dash6}  {dash_path}  {dash_branch}  {dash10}  -------");
 
     for w in &wts {
         let path = display_path(w, roots);
