@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AgentHint {
     Claude { session: Option<String> },
@@ -13,13 +13,8 @@ pub enum AgentHint {
     Gpt,
     Aider,
     Human  { editor: EditorKind },
+    #[default]
     Unknown,
-}
-
-impl Default for AgentHint {
-    fn default() -> Self {
-        AgentHint::Unknown
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
