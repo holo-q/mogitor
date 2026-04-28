@@ -11,6 +11,7 @@ mogitor-domain = { path = "../mogitor-domain" }
 mogitor-event  = { path = "../mogitor-event" }
 mogitor-git    = { path = "../mogitor-git" }
 tokio          = { workspace = true }
+tokio-util     = { workspace = true }
 notify         = { workspace = true }
 ignore         = { workspace = true }
 thiserror      = { workspace = true }
@@ -19,7 +20,8 @@ serde          = { workspace = true }
 time           = { workspace = true }
 
 [dev-dependencies]
-tempfile       = { workspace = true }
+tempfile           = { workspace = true }
+tracing-subscriber = { workspace = true }
 
 [lints]
 workspace = true

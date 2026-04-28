@@ -16,6 +16,7 @@
 //! - Per-worktree watcher emits a *snapshot prologue* on attach (synthetic [`HeadMoved`],
 //!   [`DiffStatChanged`], [`UpstreamCounted`], etc.) before live deltas. Replay-from-jsonl
 //!   then produces a correct `AppCore` without git access.
+//! - All git calls go through [`mogitor_git::BoundedClient`] — never a raw `Client`.
 //! - Process attribution is best-effort, never load-bearing.
 //!
 //! # Forbidden inside
@@ -31,8 +32,45 @@
 
 #![forbid(unsafe_code)]
 
-// TODO(watch/discovery): walk roots, resolve worktrees, emit Discovered/Forgotten
-// TODO(watch/tier1): git-dir observer (HEAD, index, locks, refs)
-// TODO(watch/tier2): ignore-aware working-tree observer with budget + degrade
-// TODO(watch/proc): /proc/*/cwd scan -> ProcessAttached/Detached
-// TODO(watch/supervisor): spawn/reap WatcherActor tasks driven by Discovery events
+pub mod actor;
+pub mod discovery;
+pub mod error;
+pub mod opts;
+pub mod proc_scan;
+pub mod snapshot;
+pub mod tier1;
+pub mod tier2;
+mod supervisor;
+
+pub use error::Error;
+pub use opts::{Tier2Mode, WatchOpts};
+
+use mogitor_event::Event;
+use mogitor_git::{BoundedClient, Client};
+use tokio::sync::broadcast;
+use tokio_util::sync::CancellationToken;
+
+/// Top-level driver. One `Watch` instance per process.
+pub struct Watch {
+    opts: WatchOpts,
+    git: BoundedClient,
+}
+
+impl Watch {
+    pub fn new(opts: WatchOpts) -> Self {
+        let client = Client::new(opts.git_call_timeout);
+        let git = BoundedClient::new(client, opts.git_global_concurrency);
+        Self { opts, git }
+    }
+
+    /// Drive discovery, every per-worktree actor, and the proc-scan until
+    /// `cancel` is tripped. Sends events on `tx`. Returns when all child
+    /// tasks have shut down.
+    pub async fn run(
+        self,
+        tx: broadcast::Sender<Event>,
+        cancel: CancellationToken,
+    ) -> Result<(), Error> {
+        supervisor::run(self.git, self.opts, tx, cancel).await
+    }
+}
