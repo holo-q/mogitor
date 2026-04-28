@@ -29,6 +29,19 @@ async fn rev_parse_resolves_normal_repo() {
 }
 
 #[tokio::test]
+async fn rev_parse_resolves_bare_repo() {
+    // Regression: --show-toplevel exits 128 on bare repos with "fatal: this
+    // operation must be run in a work tree". The client must still surface a
+    // typed RevParseTriplet, with `is_bare = true` and `toplevel = None`.
+    ensure_git();
+    let f = Fixture::fresh_bare();
+    let t = f.client.rev_parse(f.path()).await.expect("rev-parse");
+    assert!(t.is_bare, "bare repo is bare");
+    assert!(t.toplevel.is_none(), "bare repo has no working tree");
+    assert!(t.absolute_gitdir.is_absolute());
+}
+
+#[tokio::test]
 async fn rev_parse_rejects_missing_cwd() {
     ensure_git();
     let f = Fixture::fresh();

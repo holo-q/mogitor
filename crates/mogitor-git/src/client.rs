@@ -47,8 +47,15 @@ impl Client {
     }
 
     /// Resolve `cwd` into the worktree triplet (ARCHITECTURE.md §8).
+    ///
+    /// Issued as two invocations because `--show-toplevel` exits 128 on bare
+    /// repos with "fatal: this operation must be run in a work tree", which
+    /// would otherwise poison the whole call. The first three flags always
+    /// succeed in any git directory; the second invocation is tolerant of the
+    /// bare-repo non-zero exit, in which case the parser sees no toplevel line
+    /// and yields `toplevel: None`.
     pub async fn rev_parse(&self, cwd: &Path) -> Result<RevParseTriplet, Error> {
-        let out = run_git(
+        let head_out = run_git(
             cwd,
             self.timeout,
             &[
@@ -56,11 +63,21 @@ impl Client {
                 "--absolute-git-dir",
                 "--git-common-dir",
                 "--is-bare-repository",
-                "--show-toplevel",
             ],
         )
         .await?;
-        Ok(parse::rev_parse_triplet(&out)?)
+        let combined = match run_git(
+            cwd,
+            self.timeout,
+            &["rev-parse", "--show-toplevel"],
+        )
+        .await
+        {
+            Ok(top) => format!("{head_out}{top}"),
+            Err(Error::NonZero { .. }) => head_out,
+            Err(e) => return Err(e),
+        };
+        Ok(parse::rev_parse_triplet(&combined)?)
     }
 
     /// Capture porcelain v2 status with the branch header, NUL-separated.

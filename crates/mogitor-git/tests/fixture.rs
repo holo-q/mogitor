@@ -45,6 +45,17 @@ impl Fixture {
         Fixture { tmp, client }
     }
 
+    /// Create a bare repository (no working tree). Used to verify that
+    /// `Client::rev_parse` survives the bare-repo case where
+    /// `--show-toplevel` exits 128.
+    pub fn fresh_bare() -> Self {
+        let tmp = TempDir::new().expect("tempdir");
+        let dir = tmp.path();
+        run_in(dir, &["init", "--bare", "--initial-branch=main"]);
+        let client = Client::new(Duration::from_secs(10));
+        Fixture { tmp, client }
+    }
+
     pub fn path(&self) -> &Path {
         self.tmp.path()
     }

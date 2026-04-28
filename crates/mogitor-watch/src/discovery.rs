@@ -171,21 +171,13 @@ fn emit_discovered(tx: &broadcast::Sender<Event>, r: &ResolvedWorktree) {
 /// `git rev-parse`. Returns `None` if the candidate isn't a git worktree
 /// (or if any I/O error occurred — those are logged and skipped).
 ///
-/// **Bare-repo workaround**: `git rev-parse --show-toplevel` exits 128 on a
-/// bare repo because there is no working tree. The current `mogitor-git`
-/// client treats any non-zero exit as `Err(NonZero)` rather than parsing
-/// what *was* successfully printed on stdout. We therefore fall back to
-/// `git worktree list --porcelain`, which succeeds on bare repos and
-/// reports `bare` plus the worktree path. (Long-term: lift `Client::rev_parse`
-/// to accept partial stdout on bare repos and remove this branch.)
+/// `Client::rev_parse` already handles bare repos: it issues
+/// `--show-toplevel` as a separate invocation and tolerates the bare-repo
+/// non-zero exit, so the returned triplet has `is_bare = true` and
+/// `toplevel = None`. We do not need a separate bare-repo path here.
 async fn resolve(git: &BoundedClient, candidate: &Path) -> Option<ResolvedWorktree> {
     let triplet: RevParseTriplet = match git.rev_parse(candidate).await {
         Ok(t) => t,
-        Err(mogitor_git::Error::NonZero { .. }) => {
-            // Could be a bare repo (rev-parse --show-toplevel fails) or
-            // simply not a git directory at all. Probe via `worktree list`.
-            return resolve_bare(git, candidate).await;
-        }
         Err(e) => {
             debug!(target: "mogitor::watch::discovery",
                 ?candidate, error = %e, "rev-parse failed; not a worktree");
@@ -231,34 +223,6 @@ async fn resolve(git: &BoundedClient, candidate: &Path) -> Option<ResolvedWorktr
 
 fn canonicalise(p: &Path) -> Option<PathBuf> {
     std::fs::canonicalize(p).ok()
-}
-
-/// Bare-repo fallback for [`resolve`]. Returns `Some(_)` only if the
-/// candidate's `git worktree list` output marks the entry as bare.
-async fn resolve_bare(git: &BoundedClient, candidate: &Path) -> Option<ResolvedWorktree> {
-    let items = match git.worktree_list(candidate).await {
-        Ok(v) => v,
-        Err(e) => {
-            debug!(target: "mogitor::watch::discovery",
-                ?candidate, error = %e, "worktree-list failed; not a worktree");
-            return None;
-        }
-    };
-    let bare = items.into_iter().find(|w| w.is_bare)?;
-    // For bare repos, gitdir == common_dir == the path itself.
-    let canonical = canonicalise(&bare.path).unwrap_or(bare.path);
-    let wt = WtId::from_path(&canonical);
-    let repo = RepoId::from_path(&canonical);
-    Some(ResolvedWorktree {
-        wt,
-        repo,
-        cwd: canonical.clone(),
-        gitdir: canonical.clone(),
-        common_dir: canonical,
-        toplevel: None,
-        is_bare: true,
-        is_linked: false,
-    })
 }
 
 /// Discovery actor: scans every root once, then re-scans on a slow timer.
