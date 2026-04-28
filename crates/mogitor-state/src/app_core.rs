@@ -5,7 +5,7 @@
 //! there is no central state actor.
 //!
 //! # Heat-weighting policy (per ARCHITECTURE.md §Ranking)
-//! See [`weight_for`] for the per-event-kind weights. State-changes that
+//! See [`signal_for`] for the per-event-kind weights. State-changes that
 //! aren't heat (diff stat, upstream, watch degraded, process churn, tick) get
 //! weight 0 — they update fields but do not bump the leaderboard.
 //!
@@ -138,8 +138,8 @@ impl AppCore {
             }
 
             EventKind::HeadMoved { sha, branch, summary, author } => {
-                let weight = weight_for(&e.kind);
-                self.with_wt(wt, mono, wall, weight, |w| {
+                let sig = signal_for(&e.kind);
+                self.with_wt(wt, mono, wall, sig, |w| {
                     w.head = Some(HeadInfo {
                         sha: sha.clone(),
                         summary: summary.clone(),
@@ -152,29 +152,29 @@ impl AppCore {
             }
 
             EventKind::IndexChanged => {
-                let weight = weight_for(&e.kind);
-                self.with_wt(wt, mono, wall, weight, |_w| {})
+                let sig = signal_for(&e.kind);
+                self.with_wt(wt, mono, wall, sig, |_w| {})
             }
 
             EventKind::DiffStatChanged { stat } => {
-                let weight = weight_for(&e.kind);
-                self.with_wt(wt, mono, wall, weight, |w| {
+                let sig = signal_for(&e.kind);
+                self.with_wt(wt, mono, wall, sig, |w| {
                     w.diff_stat = *stat;
                 })
             }
 
             EventKind::UpstreamCounted { upstream } => {
-                let weight = weight_for(&e.kind);
-                self.with_wt(wt, mono, wall, weight, |w| {
+                let sig = signal_for(&e.kind);
+                self.with_wt(wt, mono, wall, sig, |w| {
                     w.upstream = *upstream;
                 })
             }
 
             EventKind::LockChanged { lock, held } => {
-                let weight = weight_for(&e.kind);
+                let sig = signal_for(&e.kind);
                 let lock = lock.clone();
                 let held = *held;
-                self.with_wt(wt, mono, wall, weight, |w| {
+                self.with_wt(wt, mono, wall, sig, |w| {
                     if held {
                         w.lock_held(lock);
                     } else {
@@ -184,24 +184,24 @@ impl AppCore {
             }
 
             EventKind::ConflictChanged { files } => {
-                let weight = weight_for(&e.kind);
+                let sig = signal_for(&e.kind);
                 let files = files.clone();
-                self.with_wt(wt, mono, wall, weight, |w| {
+                self.with_wt(wt, mono, wall, sig, |w| {
                     w.conflict = files;
                 })
             }
 
             EventKind::RebaseChanged { state } => {
-                let weight = weight_for(&e.kind);
+                let sig = signal_for(&e.kind);
                 let state = state.clone();
-                self.with_wt(wt, mono, wall, weight, |w| {
+                self.with_wt(wt, mono, wall, sig, |w| {
                     w.rebase = state;
                 })
             }
 
             EventKind::WorkTreeTouched { paths } => {
-                let weight = weight_for(&e.kind);
-                self.with_wt(wt, mono, wall, weight, |_w| {
+                let sig = signal_for(&e.kind);
+                self.with_wt(wt, mono, wall, sig, |_w| {
                     // Working-tree touches are activity, not state. We don't
                     // accumulate the path list — Tier-2 emits debounced
                     // batches and storing them would be unbounded.
@@ -210,33 +210,33 @@ impl AppCore {
             }
 
             EventKind::WatchDegraded { reason } => {
-                let weight = weight_for(&e.kind);
+                let sig = signal_for(&e.kind);
                 let reason = reason.clone();
-                self.with_wt(wt, mono, wall, weight, |w| {
+                self.with_wt(wt, mono, wall, sig, |w| {
                     w.watch_degraded = Some(reason);
                 })
             }
 
             EventKind::ProcessAttached { attach } => {
-                let weight = weight_for(&e.kind);
+                let sig = signal_for(&e.kind);
                 let attach = attach.clone();
-                self.with_wt(wt, mono, wall, weight, |w| {
+                self.with_wt(wt, mono, wall, sig, |w| {
                     w.proc_upsert(attach);
                 })
             }
 
             EventKind::ProcessDetached { pid } => {
-                let weight = weight_for(&e.kind);
+                let sig = signal_for(&e.kind);
                 let pid = *pid;
-                self.with_wt(wt, mono, wall, weight, |w| {
+                self.with_wt(wt, mono, wall, sig, |w| {
                     w.proc_remove(pid);
                 })
             }
 
             EventKind::ProcessUpdated { attach } => {
-                let weight = weight_for(&e.kind);
+                let sig = signal_for(&e.kind);
                 let attach = attach.clone();
-                self.with_wt(wt, mono, wall, weight, |w| {
+                self.with_wt(wt, mono, wall, sig, |w| {
                     w.proc_upsert(attach);
                 })
             }
@@ -253,44 +253,67 @@ impl AppCore {
         wt: WtId,
         mono: Mono,
         wall: mogitor_domain::Wall,
-        weight: f64,
+        sig: ActivitySignal,
         mutate: impl FnOnce(&mut Worktree),
     ) -> ProjectionDelta {
         let Some(w) = self.worktrees.get_mut(&wt) else {
             return ProjectionDelta::Noop;
         };
-        w.record_activity(weight, mono, wall);
+        w.record_activity(sig.weight, sig.activity, mono, wall);
         mutate(w);
         ProjectionDelta::Updated(wt)
     }
 }
 
-/// Heat weight per event kind. Centralized so the policy lives in one place
-/// and the table can be eyeballed against ARCHITECTURE.md §Ranking.
+/// Two orthogonal signals computed per [`EventKind`].
 ///
-/// `WorkTreeTouched` is path-count-scaled (5 per path, capped at 50/event).
-fn weight_for(kind: &EventKind) -> f64 {
-    match kind {
-        EventKind::HeadMoved { .. } => 100.0,
-        EventKind::IndexChanged => 30.0,
-        EventKind::WorkTreeTouched { paths } => {
-            let raw = (paths.len() as u32).saturating_mul(5);
-            raw.min(50) as f64
-        }
-        EventKind::LockChanged { held: true, .. } => 20.0,
-        EventKind::LockChanged { held: false, .. } => 0.0,
-        EventKind::ConflictChanged { .. } => 10.0,
-        EventKind::RebaseChanged { .. } => 10.0,
-        EventKind::ProcessAttached { .. } => 20.0,
+/// - `weight` feeds the long-window heat used for **ranking**. Reserved for
+///   canonical git activity (commits, staging, locks, conflicts, rebase) —
+///   things the user actually did. Empirically, `WorkTreeTouched` and
+///   `ProcessAttached` fire 100× more often than commits in any real session
+///   (LSP indexers, build subprocesses, cargo workers …); folding them into
+///   ranking heat made noisy repos drown out the active ones.
+///
+/// - `activity` updates `last_event_at` / `last_event_wall` (the flash-pulse
+///   timestamp) and ticks the sparkline. Set whenever something visibly
+///   happened to the row — including touches and process attachments — so
+///   the live UI feels responsive, even when the event contributes 0 weight.
+///
+/// Reconciliation events (current-state snapshots, not "something happened")
+/// leave both axes at 0 / false: they only update the payload field.
+#[derive(Copy, Clone, Debug)]
+struct ActivitySignal {
+    weight: f64,
+    activity: bool,
+}
 
-        // pure-state-change events: not heat, but we still update fields.
+fn signal_for(kind: &EventKind) -> ActivitySignal {
+    match kind {
+        // ── canonical user activity (drives ranking + flash) ──────────────
+        EventKind::HeadMoved { .. } => ActivitySignal { weight: 100.0, activity: true },
+        EventKind::IndexChanged => ActivitySignal { weight: 30.0, activity: true },
+        EventKind::LockChanged { held: true, .. } => {
+            ActivitySignal { weight: 20.0, activity: true }
+        }
+        EventKind::LockChanged { held: false, .. } => {
+            ActivitySignal { weight: 0.0, activity: true }
+        }
+        EventKind::ConflictChanged { .. } => ActivitySignal { weight: 10.0, activity: true },
+        EventKind::RebaseChanged { .. } => ActivitySignal { weight: 10.0, activity: true },
+
+        // ── live edit / process noise: visible (flash + sparkline) but
+        //    intentionally weight=0 so they never dominate ranking heat ───
+        EventKind::WorkTreeTouched { .. } => ActivitySignal { weight: 0.0, activity: true },
+        EventKind::ProcessAttached { .. } => ActivitySignal { weight: 0.0, activity: true },
+        EventKind::ProcessUpdated { .. } => ActivitySignal { weight: 0.0, activity: true },
+
+        // ── reconciliation: not "something happened", just current state ──
         EventKind::DiffStatChanged { .. }
         | EventKind::UpstreamCounted { .. }
         | EventKind::WatchDegraded { .. }
         | EventKind::ProcessDetached { .. }
-        | EventKind::ProcessUpdated { .. }
         | EventKind::WorktreeDiscovered { .. }
         | EventKind::WorktreeForgotten
-        | EventKind::Tick => 0.0,
+        | EventKind::Tick => ActivitySignal { weight: 0.0, activity: false },
     }
 }

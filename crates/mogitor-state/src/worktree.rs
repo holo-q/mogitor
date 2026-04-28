@@ -113,21 +113,34 @@ impl Worktree {
         }
     }
 
-    /// Fold a heat-bearing event into `heat` + `spark`. `last_event_at` /
-    /// `last_event_wall` are *only* updated for `weight > 0` events — the
-    /// "last meaningful activity" the row represents.
+    /// Fold an event's signals into the worktree's projected state.
     ///
-    /// Reconciliation events (DiffStatChanged, UpstreamCounted, WatchDegraded,
-    /// the discovery prologue itself) are weight-0 because they describe
-    /// *current state*, not *something that just happened*. Letting them
-    /// stamp `last_event_wall = now` would pollute the "last commit" column
-    /// of `mogitor list` and the flash-fade pulse in the TUI: every clean
-    /// repo would look like it just lit up at startup. Skipping the update
-    /// preserves the timestamp of the last real event (HeadMoved, IndexChanged,
-    /// WorkTreeTouched, …) — which is what every consumer actually wants.
-    pub(crate) fn record_activity(&mut self, weight: f64, mono: Mono, wall: Wall) {
+    /// The two axes are deliberately decoupled:
+    /// - `weight` drives `heat` (ranking). Reserved for canonical git activity
+    ///   (HeadMoved, IndexChanged, locks, conflicts, rebase) so a 30-minute
+    ///   editing session of `WorkTreeTouched` events doesn't outrank a
+    ///   commit. Reconciliation events (DiffStatChanged, UpstreamCounted, …)
+    ///   carry weight 0.
+    /// - `activity` updates `last_event_at`, `last_event_wall` and ticks
+    ///   `spark`. Set true for *anything that visibly happened* — including
+    ///   touches and process attachments — so the flash-pulse fires and the
+    ///   sparkline shows live edit-bursts, even when the event contributes
+    ///   nothing to the long-window ranking heat.
+    ///
+    /// Reconciliation events (current-state reports rather than facts about
+    /// something that just happened) leave both axes alone: they update the
+    /// payload field directly via the caller's mutate closure.
+    pub(crate) fn record_activity(
+        &mut self,
+        weight: f64,
+        activity: bool,
+        mono: Mono,
+        wall: Wall,
+    ) {
         if weight > 0.0 {
             self.heat.add(weight, mono);
+        }
+        if activity {
             self.spark.push(1, mono);
             self.last_event_at = mono;
             self.last_event_wall = wall;
