@@ -43,10 +43,16 @@ pub async fn compose(
 
     // 2. HeadMoved — synthetic. Skip if the repo has no commits yet (git
     //    `log -1` will exit non-zero); that's a legitimate state, not an error.
+    //
+    //    Crucially: stamp this event with the *committer's* date, not
+    //    `now_wall()`. Otherwise every worktree appears to have just had its
+    //    HEAD updated at discovery time, and stale repos rank as if fresh.
+    //    With the real commit time, `state::apply` decays the +100 head
+    //    weight by the actual age of the commit before folding into Heat.
     match git.head(cwd).await {
         Ok(head) => {
             events.push(Event::new(
-                now_wall(),
+                head.committer_when,
                 wt,
                 EventKind::HeadMoved {
                     sha: head.sha,

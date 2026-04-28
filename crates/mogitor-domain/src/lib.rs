@@ -41,6 +41,6 @@ pub use proc_attach::ProcAttach;
 pub use rebase::RebaseState;
 pub use sha::Sha;
 pub use spark::Spark;
-pub use time::{Mono, Wall, now_mono, now_wall};
+pub use time::{Mono, Wall, now_mono, now_wall, wall_to_mono};
 pub use upstream::Upstream;
 pub use watch_degrade::WatchDegradeReason;

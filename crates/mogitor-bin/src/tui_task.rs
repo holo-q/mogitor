@@ -34,7 +34,7 @@ use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
-use mogitor_domain::now_mono;
+use mogitor_domain::{now_mono, now_wall, wall_to_mono};
 use mogitor_event::Event;
 use mogitor_state::AppCore;
 use mogitor_tui::{Action, Command, UiState, input, view};
@@ -114,7 +114,16 @@ pub async fn run(
             recv = events.recv() => {
                 match recv {
                     Ok(e) => {
-                        core.apply(&e, now_mono());
+                        // Project the event's wall-clock time onto the
+                        // monotonic clock so heat-decay reflects when the
+                        // fact actually happened, not when we received it.
+                        // For live events `e.at == now_wall` so this is
+                        // equivalent to `now_mono`; for snapshot-prologue
+                        // facts (HeadMoved with the real commit time, often
+                        // months old) the event_mono lands far in the past
+                        // and Heat decays to ~0 before adding.
+                        let event_mono = wall_to_mono(e.at, now_wall(), now_mono());
+                        core.apply(&e, event_mono);
                         redraw(&mut terminal, &core, &ui)?;
                     }
                     Err(broadcast::error::RecvError::Lagged(n)) => {

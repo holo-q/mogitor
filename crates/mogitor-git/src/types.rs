@@ -58,7 +58,12 @@ pub struct WorktreeListItem {
     pub is_detached: bool,
 }
 
-/// Output of `git log -1 --format=%H%x09%an%x09%s --no-color`.
+/// Output of `git log -1 --format=%H%x09%an%x09%cI%x09%s --no-color`.
+///
+/// `committer_when` is the actual commit time (RFC3339 / ISO-8601 strict),
+/// load-bearing for ranking: the state projection uses it as the
+/// `HeadMoved` event's wall time so that worktrees whose HEAD hasn't moved
+/// in months get correctly-decayed heat instead of a fresh +100.
 ///
 /// Distinct from `mogitor_state::HeadInfo` *by design*: this is the raw shape
 /// of the `git log` invocation; the state crate's `HeadInfo` is the projected
@@ -68,6 +73,7 @@ pub struct WorktreeListItem {
 pub struct HeadInfo {
     pub sha: Sha,
     pub branch: Option<String>,
+    pub committer_when: time::OffsetDateTime,
     pub summary: String,
     pub author: String,
 }

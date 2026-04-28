@@ -27,7 +27,7 @@ use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
-use crate::discovery::{PRUNE_DIRS, ResolvedWorktree};
+use crate::discovery::{ResolvedWorktree, is_prune_name};
 use crate::opts::Tier2Mode;
 
 /// Editor temp-file suffixes we never want to surface as edit heat.
@@ -66,12 +66,11 @@ fn should_drop_event(p: &Path, wt: &ResolvedWorktree, gi: &Gitignore) -> bool {
         return true;
     }
     // 3. Any path component that matches the shared waste list (target/,
-    //    node_modules/, .venv/, dist/, …). Catches every depth, not just
-    //    the toplevel — a vendored `target/` deep inside a workspace is
-    //    still pruned.
+    //    node_modules/, .venv/, dist/, training-l1/, …). Catches every
+    //    depth, not just the toplevel — a vendored `target/` deep inside
+    //    a workspace is still pruned.
     for c in p.components() {
-        let bytes = c.as_os_str().as_encoded_bytes();
-        if PRUNE_DIRS.contains(&bytes) {
+        if is_prune_name(c.as_os_str().as_encoded_bytes()) {
             return true;
         }
     }

@@ -129,12 +129,14 @@ impl Client {
         Ok(parse::worktree_list(&out)?)
     }
 
-    /// HEAD commit info (sha, author, subject) plus the current branch name.
+    /// HEAD commit info (sha, author, committer date, subject) plus the
+    /// current branch name. The committer date is the load-bearing field
+    /// for ranking — see `HeadInfo::committer_when`.
     pub async fn head(&self, cwd: &Path) -> Result<HeadInfo, Error> {
         let log_out = run_git(
             cwd,
             self.timeout,
-            &["log", "-1", "--format=%H%x09%an%x09%s", "--no-color"],
+            &["log", "-1", "--format=%H%x09%an%x09%cI%x09%s", "--no-color"],
         )
         .await?;
         // Branch via a separate rev-parse — detached HEAD prints "HEAD".

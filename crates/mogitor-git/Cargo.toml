@@ -11,6 +11,7 @@ mogitor-domain = { path = "../mogitor-domain" }
 tokio          = { workspace = true }
 thiserror      = { workspace = true }
 tracing        = { workspace = true }
+time           = { workspace = true }
 
 [dev-dependencies]
 tempfile       = { workspace = true }

@@ -95,8 +95,34 @@ pub(crate) const PRUNE_DIRS: &[&[u8]] = &[
     // with WorkTreeTouched noise. Pruned at every depth.
     b"training",
     b"references",
+    b"corpus",
+    b"corpora",
     b"tmp",
 ];
+
+/// Prefixes matched in addition to [`PRUNE_DIRS`]. A directory whose name
+/// **starts with** one of these byte patterns is pruned. Lets us catch
+/// suffixed variants like `training-l1`, `training_v2`, `references-old`
+/// without enumerating every permutation. Conservative: each entry must
+/// be a clear marker that's almost-never used as a real source dir.
+pub(crate) const PRUNE_DIR_PREFIXES: &[&[u8]] = &[
+    b"training-",
+    b"training_",
+    b"references-",
+    b"references_",
+    b"corpus-",
+    b"corpus_",
+];
+
+/// Single predicate combining exact + prefix match. Both the discovery
+/// walker (`filter_entry`) and the tier-2 event filter route through this so
+/// we never drift between the two contexts.
+pub(crate) fn is_prune_name(name_bytes: &[u8]) -> bool {
+    PRUNE_DIRS.contains(&name_bytes)
+        || PRUNE_DIR_PREFIXES
+            .iter()
+            .any(|p| name_bytes.starts_with(p))
+}
 
 /// Walk a single root once; emit one `WorktreeDiscovered` per resolved
 /// worktree and call `on_resolved` so the caller can spawn a watcher actor.
@@ -199,9 +225,8 @@ fn parallel_walk(root: &Path, known_paths: Arc<HashSet<PathBuf>>) -> Vec<PathBuf
         .follow_links(false)
         .threads(threads)
         .filter_entry(move |e| {
-            let name_bytes = e.file_name().as_encoded_bytes();
-            // Prune well-known waste at any depth.
-            if PRUNE_DIRS.contains(&name_bytes) {
+            // Prune well-known waste at any depth (exact + prefix match).
+            if is_prune_name(e.file_name().as_encoded_bytes()) {
                 return false;
             }
             // Re-scan optimisation: skip the entire subtree of a worktree

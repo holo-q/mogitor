@@ -375,9 +375,14 @@ impl PartialWorktree {
 
 // ─── head info ──────────────────────────────────────────────────────────────
 
-/// Parse `git log -1 --format=%H%x09%an%x09%s --no-color`.
+/// Parse `git log -1 --format=%H%x09%an%x09%cI%x09%s --no-color`.
 ///
-/// Three tab-separated fields: SHA, author name, subject.
+/// Four tab-separated fields: SHA, author name, committer date (strict
+/// ISO-8601 / RFC3339), subject. The committer date is load-bearing: the
+/// state projection uses it as the `HeadMoved` event's wall time so heat
+/// decay reflects when the commit *actually* happened, not when mogitor
+/// noticed it.
+///
 /// The branch is supplied by the caller (from a separate
 /// `git rev-parse --abbrev-ref HEAD` call); detached HEAD → `None`.
 pub fn head_info(show_stdout: &str, branch: Option<String>) -> Result<HeadInfo, ParseError> {
@@ -385,20 +390,32 @@ pub fn head_info(show_stdout: &str, branch: Option<String>) -> Result<HeadInfo, 
         .lines()
         .next()
         .ok_or(ParseError::MissingLine("head log"))?;
-    let mut parts = line.splitn(3, '\t');
+    let mut parts = line.splitn(4, '\t');
     let sha_raw = parts.next().ok_or(ParseError::MissingLine("head sha"))?;
     let author = parts
         .next()
         .ok_or(ParseError::MissingLine("head author"))?
         .to_owned();
+    let when_raw = parts
+        .next()
+        .ok_or(ParseError::MissingLine("head committer date"))?;
     let summary = parts.next().unwrap_or("").to_owned();
     let sha = Sha::new(sha_raw.to_owned()).map_err(|e| ParseError::BadSha {
         value: sha_raw.to_owned(),
         reason: e.to_string(),
     })?;
+    let committer_when = time::OffsetDateTime::parse(
+        when_raw,
+        &time::format_description::well_known::Rfc3339,
+    )
+    .map_err(|e| ParseError::BadField {
+        field: "committer-date",
+        reason: format!("{e} (value={when_raw:?})"),
+    })?;
     Ok(HeadInfo {
         sha,
         branch,
+        committer_when,
         summary,
         author,
     })
@@ -618,18 +635,19 @@ branch refs/heads/main";
 
     #[test]
     fn head_info_full() {
-        let line = "abcdef0123456789abcdef0123456789abcdef01\tAlice\tInitial commit\n";
+        let line = "abcdef0123456789abcdef0123456789abcdef01\tAlice\t2024-08-15T12:34:56+00:00\tInitial commit\n";
         let h = head_info(line, Some("main".into())).unwrap();
         assert_eq!(h.sha.as_str(), "abcdef0123456789abcdef0123456789abcdef01");
         assert_eq!(h.author, "Alice");
         assert_eq!(h.summary, "Initial commit");
         assert_eq!(h.branch.as_deref(), Some("main"));
+        assert_eq!(h.committer_when.year(), 2024);
     }
 
     #[test]
     fn head_info_subject_with_tabs() {
-        // Subject may itself contain tabs — splitn(3) means we keep them.
-        let line = "abcdef0123456789abcdef0123456789abcdef01\tBob\tfix:\tedge case\n";
+        // Subject may itself contain tabs — splitn(4) means we keep them.
+        let line = "abcdef0123456789abcdef0123456789abcdef01\tBob\t2025-01-02T03:04:05Z\tfix:\tedge case\n";
         let h = head_info(line, None).unwrap();
         assert_eq!(h.summary, "fix:\tedge case");
         assert_eq!(h.branch, None);
@@ -637,7 +655,13 @@ branch refs/heads/main";
 
     #[test]
     fn head_info_bad_sha() {
-        let line = "deadbeef\tAlice\tnope\n";
+        let line = "deadbeef\tAlice\t2024-01-01T00:00:00Z\tnope\n";
         assert!(matches!(head_info(line, None), Err(ParseError::BadSha { .. })));
+    }
+
+    #[test]
+    fn head_info_bad_committer_date() {
+        let line = "abcdef0123456789abcdef0123456789abcdef01\tAlice\tnotadate\tnope\n";
+        assert!(matches!(head_info(line, None), Err(ParseError::BadField { field: "committer-date", .. })));
     }
 }
