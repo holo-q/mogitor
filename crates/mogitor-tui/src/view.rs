@@ -19,6 +19,8 @@
 //! └────────────────────────────────────────┘
 //! ```
 
+use std::path::{Path, PathBuf};
+
 use mogitor_domain::{Mono, WtId};
 use mogitor_event::{Event, EventKind};
 use mogitor_state::{AppCore, Worktree};
@@ -29,6 +31,23 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 
 use crate::app::{FocusedPane, Mode, SortMode, UiState};
+
+/// Pulse half-life: a row's flash brightens to full on every event, then
+/// linearly fades to background over this many seconds. Chosen so the eye
+/// has time to track a row across a re-rank without burning into the
+/// background long after activity stopped.
+const FLASH_FADE_SECS: f32 = 2.5;
+
+/// Width of the row's name column. Long worktree paths (e.g. nested
+/// linked worktrees inside an `.archive/` tree) get ellipsis-prefixed
+/// to fit; the tail is the most-distinguishing part.
+const NAME_WIDTH: usize = 32;
+
+/// Width of the branch column.
+const BRANCH_WIDTH: usize = 16;
+
+/// Width of the diff-stat column (`+I -D F`).
+const DIFF_WIDTH: usize = 18;
 
 /// Render a complete frame. Pure on (`AppCore`, `UiState`, `now`).
 pub fn frame(f: &mut Frame<'_>, core: &AppCore, ui: &UiState, now: Mono) {
@@ -53,7 +72,7 @@ pub fn frame(f: &mut Frame<'_>, core: &AppCore, ui: &UiState, now: Mono) {
     let visible = ui.visible(core, now);
     leaderboard(f, body[0], core, ui, &visible, now);
     diff_pane(f, body[1], core, ui, &visible);
-    ticker(f, outer[1], core);
+    ticker(f, outer[1], core, ui);
     footer(f, outer[2], ui);
 }
 
@@ -92,28 +111,20 @@ pub(crate) fn leaderboard(
 
 fn row_line<'a>(
     w: &'a Worktree,
-    core: &'a AppCore,
+    _core: &'a AppCore,
     ui: &UiState,
     row_index: usize,
     now: Mono,
 ) -> Line<'a> {
     let trend = trend_glyph(w, now);
-    let repo = core
-        .repos()
-        .find(|r| r.id == w.repo)
-        .and_then(|r| r.common_dir.file_name())
-        .and_then(|s| s.to_str())
-        .unwrap_or("?");
-    let wt_name = w
-        .toplevel
-        .as_deref()
-        .and_then(|p| p.file_name())
-        .and_then(|s| s.to_str())
-        .unwrap_or("?");
-    let branch = w.branch.as_deref().unwrap_or("-");
-    let diff_str = format!(
-        "+{} -{} F{}",
-        w.diff_stat.insertions, w.diff_stat.deletions, w.diff_stat.files
+    let name = display_name(w, &ui.roots, NAME_WIDTH);
+    let branch = fit_width(w.branch.as_deref().unwrap_or("-"), BRANCH_WIDTH);
+    let diff_str = fit_width(
+        &format!(
+            "+{} -{} F{}",
+            w.diff_stat.insertions, w.diff_stat.deletions, w.diff_stat.files
+        ),
+        DIFF_WIDTH,
     );
     let spark = sparkline(w);
     let badges = badges_str(w, ui);
@@ -122,18 +133,92 @@ fn row_line<'a>(
     let cursor_marker = if row_index == ui.cursor { "▶" } else { " " };
 
     let label = format!(
-        "{cursor_marker}{pinned_marker}{trend} {repo}/{wt_name:<14} {branch:<14} {diff_str:<14} {spark}  {badges}"
+        "{cursor_marker}{pinned_marker}{trend} {name} {branch} {diff_str} {spark}  {badges}"
     );
 
-    let style = if row_index == ui.cursor {
-        Style::default()
+    let mut style = pulse_style(w, now);
+    if row_index == ui.cursor {
+        style = style
             .add_modifier(Modifier::REVERSED)
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default()
-    };
+            .add_modifier(Modifier::BOLD);
+    }
 
     Line::from(Span::styled(label, style))
+}
+
+/// Build the row's display name: path **relative to** the longest matching
+/// scan root, ellipsis-truncated to `width` chars from the leading edge so
+/// the visually distinguishing tail stays readable.
+///
+/// Examples (with `roots = [~/holoq]`):
+///   `~/holoq/repo-kit/foo`              → `repo-kit/foo`
+///   `~/holoq/repo-tool/mogitor`         → `repo-tool/mogitor`
+///   `~/elsewhere/proj`                  → `~/elsewhere/proj` (no root match → absolute)
+///   `~/holoq` itself                    → `holoq` (basename fallback)
+fn display_name(w: &Worktree, roots: &[PathBuf], width: usize) -> String {
+    let path: &Path = w.toplevel.as_deref().unwrap_or(w.gitdir.as_path());
+
+    let stripped: &Path = roots
+        .iter()
+        .filter(|r| path.starts_with(r))
+        .max_by_key(|r| r.as_os_str().len())
+        .and_then(|r| path.strip_prefix(r).ok())
+        .unwrap_or(path);
+
+    let s = if stripped.as_os_str().is_empty() {
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("?")
+            .to_string()
+    } else {
+        stripped.display().to_string()
+    };
+
+    fit_width(&s, width)
+}
+
+/// Pad-or-truncate a string to exactly `width` chars. Truncation keeps the
+/// tail (last `width - 1` chars) prefixed with `…` because the most-
+/// distinguishing part of a path is at the end.
+fn fit_width(s: &str, width: usize) -> String {
+    let count = s.chars().count();
+    if count <= width {
+        format!("{s:<width$}")
+    } else if width <= 1 {
+        "…".chars().take(width).collect()
+    } else {
+        let skip = count - (width - 1);
+        let tail: String = s.chars().skip(skip).collect();
+        format!("…{tail}")
+    }
+}
+
+/// Linear flash intensity in [0, 1]: 1 right after `last_event_at`, fading to
+/// 0 over `FLASH_FADE_SECS`. This is the load-bearing time-to-color signal.
+fn flash_intensity(w: &Worktree, now: Mono) -> f32 {
+    let dt = now
+        .saturating_duration_since(w.last_event_at)
+        .as_secs_f32();
+    (1.0 - dt / FLASH_FADE_SECS).clamp(0.0, 1.0)
+}
+
+/// Map flash intensity to a foreground color. Discrete bands instead of true
+/// 24-bit interpolation so we render reasonably on terminals without truecolor.
+/// Idle rows are dim grey so a fresh event genuinely pops.
+fn pulse_style(w: &Worktree, now: Mono) -> Style {
+    let i = flash_intensity(w, now);
+    if i > 0.75 {
+        Style::default().fg(Color::White).add_modifier(Modifier::BOLD)
+    } else if i > 0.45 {
+        Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+    } else if i > 0.20 {
+        Style::default().fg(Color::Yellow)
+    } else if i > 0.0 {
+        Style::default().fg(Color::Gray)
+    } else {
+        // Cold: tone down so flashing rows visibly dominate the eye.
+        Style::default().fg(Color::DarkGray)
+    }
 }
 
 /// ▲ rising heat, ▼ cooling, - flat. Decided by comparing instantaneous heat
@@ -225,19 +310,14 @@ pub(crate) fn diff_pane(
     // surface enough context to confirm wiring without touching git or fs.
     let body: Vec<Line> = match visible.get(ui.cursor).and_then(|id| core.worktree(*id)) {
         Some(w) => {
-            let wt_name = w
-                .toplevel
-                .as_deref()
-                .and_then(|p| p.file_name())
-                .and_then(|s| s.to_str())
-                .unwrap_or("?");
+            let name = display_name(w, &ui.roots, 64);
             let head = w
                 .head
                 .as_ref()
                 .map(|h| format!("{} {}", h.sha.short(), h.summary))
                 .unwrap_or_else(|| "<no HEAD yet>".to_string());
             vec![
-                Line::from(format!("selected: {wt_name}")),
+                Line::from(format!("selected: {}", name.trim_end())),
                 Line::from(format!("branch:   {}", w.branch.as_deref().unwrap_or("-"))),
                 Line::from(format!("head:     {head}")),
                 Line::from(""),
@@ -253,7 +333,7 @@ pub(crate) fn diff_pane(
 
 // ── ticker ───────────────────────────────────────────────────────────────
 
-pub(crate) fn ticker(f: &mut Frame<'_>, area: Rect, core: &AppCore) {
+pub(crate) fn ticker(f: &mut Frame<'_>, area: Rect, core: &AppCore, ui: &UiState) {
     let block = Block::default().borders(Borders::ALL).title("Ticker");
     let inner = block.inner(area);
     f.render_widget(block, area);
@@ -266,14 +346,14 @@ pub(crate) fn ticker(f: &mut Frame<'_>, area: Rect, core: &AppCore) {
     let lines: Vec<Line> = core
         .recent()
         .take(height)
-        .map(|e| Line::from(format_recent(e, core)))
+        .map(|e| Line::from(format_recent(e, core, &ui.roots)))
         .collect();
 
     let para = Paragraph::new(lines);
     f.render_widget(para, inner);
 }
 
-fn format_recent(e: &Event, core: &AppCore) -> String {
+fn format_recent(e: &Event, core: &AppCore, roots: &[PathBuf]) -> String {
     // HH:MM:SS in UTC. We deliberately don't pull in a TZ DB — JSONL is UTC
     // by contract (non-negotiable #12) and the local-tz transform belongs in
     // bin/config, not here.
@@ -282,20 +362,12 @@ fn format_recent(e: &Event, core: &AppCore) -> String {
     let s = e.at.second();
     let kind = kind_label(&e.kind);
 
-    let wt_name = core
+    let name = core
         .worktree(e.wt)
-        .and_then(|w| w.toplevel.as_deref())
-        .and_then(|p| p.file_name())
-        .and_then(|n| n.to_str())
-        .unwrap_or("?");
-    let repo_name = core
-        .worktree(e.wt)
-        .and_then(|w| core.repos().find(|r| r.id == w.repo))
-        .and_then(|r| r.common_dir.file_name())
-        .and_then(|n| n.to_str())
-        .unwrap_or("?");
+        .map(|w| display_name(w, roots, NAME_WIDTH))
+        .unwrap_or_else(|| "?".to_string());
 
-    format!("{h:02}:{m:02}:{s:02}  {repo_name}/{wt_name}  {kind}")
+    format!("{h:02}:{m:02}:{s:02}  {name}  {kind}")
 }
 
 fn kind_label(k: &EventKind) -> &'static str {

@@ -76,6 +76,7 @@ pub async fn run(
     mut events: broadcast::Receiver<Event>,
     cmds: mpsc::Sender<Command>,
     cancel: CancellationToken,
+    roots: Vec<std::path::PathBuf>,
 ) -> Result<()> {
     let _guard = TermGuard::install()?;
 
@@ -85,6 +86,7 @@ pub async fn run(
 
     let mut core = AppCore::new();
     let mut ui = UiState::new();
+    ui.roots = roots;
 
     // Input pump: a dedicated blocking thread feeds an mpsc. See module-level
     // comment for the rationale (no `futures` / `tokio-stream` available).

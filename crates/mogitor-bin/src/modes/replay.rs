@@ -78,7 +78,9 @@ pub async fn run(opts: ReplayOpts, cancel: CancellationToken) -> Result<()> {
     let cmd_handle = tokio::spawn(cmd_dispatch::run(crx, cancel_d));
 
     let erx_tui = etx.subscribe();
-    let res = tui_task::run(erx_tui, ctx, cancel.clone()).await;
+    // Replay mode has no scan roots — display falls back to absolute paths
+    // recorded in the JSONL.
+    let res = tui_task::run(erx_tui, ctx, cancel.clone(), Vec::new()).await;
 
     cancel.cancel();
     let _ = replay_handle.await;

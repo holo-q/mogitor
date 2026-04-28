@@ -80,6 +80,7 @@ pub async fn run(opts: LiveOpts, cancel: CancellationToken) -> Result<()> {
     };
 
     // Watcher: producer of Events. Spawned task; takes the bus's `Sender`.
+    let roots_for_view = opts.roots.clone();
     let watch_opts = WatchOpts {
         roots: opts.roots,
         tier2: opts.tier2,
@@ -103,7 +104,7 @@ pub async fn run(opts: LiveOpts, cancel: CancellationToken) -> Result<()> {
     // TUI runs on this task (foreground). Returns when the user quits or
     // the cancel token fires.
     let erx_tui = etx.subscribe();
-    let res = tui_task::run(erx_tui, ctx, cancel.clone()).await;
+    let res = tui_task::run(erx_tui, ctx, cancel.clone(), roots_for_view).await;
 
     // Cooperative shutdown.
     cancel.cancel();

@@ -103,6 +103,11 @@ pub struct UiState {
     pub pinned: SmallVec<[WtId; 4]>,
     /// Last replay-seek target, for display in the footer.
     pub replay_at: Option<OffsetDateTime>,
+    /// Scan roots, set once at startup. Used by the renderer to display
+    /// each worktree's path *relative to* the longest matching root —
+    /// so `~/holoq/repo-kit/foo` renders as `repo-kit/foo` when the user
+    /// passed `--root ~/holoq`. Not part of the reducer's mutation surface.
+    pub roots: Vec<std::path::PathBuf>,
 }
 
 impl UiState {
@@ -117,6 +122,7 @@ impl UiState {
             editing_filter: false,
             pinned: SmallVec::new(),
             replay_at: None,
+            roots: Vec::new(),
         }
     }
 
