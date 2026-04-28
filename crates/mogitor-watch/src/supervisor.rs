@@ -13,6 +13,7 @@
 //! returning so the caller knows the whole tree is gone.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use mogitor_domain::WtId;
@@ -35,7 +36,9 @@ pub(crate) async fn run(
     tx: broadcast::Sender<Event>,
     cancel: CancellationToken,
 ) -> Result<(), Error> {
-    let seen = Arc::new(Mutex::new(HashMap::<WtId, ()>::new()));
+    // `seen` maps WtId -> canonical toplevel (or gitdir for bare). Discovery
+    // uses the path values to prune already-known subtrees on re-scan.
+    let seen = Arc::new(Mutex::new(HashMap::<WtId, PathBuf>::new()));
     let proc_index = Arc::new(Mutex::new(proc_scan::WorktreeIndex::default()));
 
     // ProcScan task.

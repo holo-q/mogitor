@@ -17,15 +17,29 @@
 //!
 //! Submodule policy (non-negotiable #3): submodules are skipped.
 //! `.git` files inside `<superproject>/.git/modules/<name>` are treated as
-//! "not a top-level worktree" and ignored. We only treat a `.git` file as a
-//! linked worktree when its `rev-parse --absolute-git-dir` resolves *outside*
-//! a `modules/` path. Anything else is logged at `info` and skipped.
+//! "not a top-level worktree" and ignored.
+//!
+//! # Walk strategy
+//! 1. Parallel walker (`ignore::WalkBuilder::build_parallel`), `nproc.min(8)`
+//!    threads.
+//! 2. `filter_entry` prunes hot waste: `node_modules`, `target`, `dist`,
+//!    `build`, `.venv`, `__pycache__`, `.next`, `.nuxt`, `vendor`. These
+//!    are short-circuited at directory entry — never `stat`-ed deeper.
+//! 3. `filter_entry` also prunes any path equal to a previously-discovered
+//!    worktree's canonical toplevel/gitdir. This is the load-bearing
+//!    re-scan optimisation: we never re-walk inside repos we already know.
+//! 4. The visitor returns `WalkState::Skip` on a `.git` entry — we record
+//!    the parent as a candidate but don't descend into git internals.
+//! 5. Resolution (`git rev-parse`) runs sequentially after the walk.
+//!    `BoundedClient` already enforces global concurrency, so back-to-back
+//!    awaits run as fast as the semaphore allows.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Instant;
 
-use ignore::WalkBuilder;
+use ignore::{WalkBuilder, WalkState};
 use mogitor_domain::{RepoId, WtId, now_wall};
 use mogitor_event::{Event, EventKind};
 use mogitor_git::{BoundedClient, RevParseTriplet};
@@ -48,6 +62,31 @@ pub struct ResolvedWorktree {
     pub is_linked: bool,
 }
 
+/// Directory names pruned at every level of the walk. Conservative list:
+/// each entry is high-signal "build artefact / dependency cache" and almost
+/// never legitimately contains a tracked `.git`. If a user genuinely needs
+/// to monitor a vendored repo under one of these, they can lower the prune
+/// in `WatchOpts` (TODO; not configurable yet).
+const PRUNE_DIRS: &[&[u8]] = &[
+    b"node_modules",
+    b"target",
+    b"dist",
+    b"build",
+    b".venv",
+    b"venv",
+    b"__pycache__",
+    b".pytest_cache",
+    b".mypy_cache",
+    b".tox",
+    b".next",
+    b".nuxt",
+    b"vendor",
+    b"_build",
+    b".gradle",
+    b".m2",
+    b"bower_components",
+];
+
 /// Walk a single root once; emit one `WorktreeDiscovered` per resolved
 /// worktree and call `on_resolved` so the caller can spawn a watcher actor.
 ///
@@ -58,7 +97,7 @@ pub struct ResolvedWorktree {
 pub async fn scan_root(
     git: &BoundedClient,
     root: &Path,
-    seen: &Mutex<HashMap<WtId, ()>>,
+    seen: &Mutex<HashMap<WtId, PathBuf>>,
     tx: &broadcast::Sender<Event>,
     mut on_resolved: impl FnMut(ResolvedWorktree),
 ) -> Result<(), Error> {
@@ -72,63 +111,45 @@ pub async fn scan_root(
         });
     }
 
-    // We use `ignore::WalkBuilder` for the .gitignore-style skip behaviour;
-    // it lets us avoid descending into `node_modules` and similar. We
-    // explicitly do NOT want to descend into a `.git` directory — once we've
-    // identified one, we're done with that subtree.
-    let mut wb = WalkBuilder::new(root);
-    wb.standard_filters(false) // we want to see hidden `.git` entries
-        .hidden(false)
-        .git_ignore(false)
-        .follow_links(false);
+    // Snapshot the set of canonical paths we've already discovered so the
+    // walker can prune them without holding the async mutex.
+    let known_paths: Arc<HashSet<PathBuf>> =
+        Arc::new(seen.lock().await.values().cloned().collect());
 
-    let walker = wb.build();
-    for entry in walker {
-        let entry = match entry {
-            Ok(e) => e,
-            Err(e) => {
-                warn!(target: "mogitor::watch::discovery",
-                      ?root, error = %e, "walk error; continuing");
-                continue;
-            }
-        };
-        let path = entry.path();
-        // Look for either `.git` directory or `.git` file at this entry.
-        if path.file_name().is_none_or(|n| n != ".git") {
-            continue;
-        }
-        // Skip submodule gitdirs entirely (those live under `modules/`).
-        // Cheap pre-filter: parent path contains `/modules/` segment.
-        if path
-            .components()
-            .any(|c| c.as_os_str() == "modules")
-        {
-            info!(target: "mogitor::watch::discovery",
-                 ?path, "skipping submodule gitdir");
-            continue;
-        }
-        let candidate_cwd = path
-            .parent()
-            .map(|p| p.to_path_buf())
-            .unwrap_or_else(|| root.to_path_buf());
+    // Run the parallel walk on a blocking thread so it doesn't pin the
+    // tokio runtime. Returns a list of candidate worktree CWDs (parents of
+    // `.git` entries).
+    let root_pb = root.to_path_buf();
+    let walk_started = Instant::now();
+    let candidates = tokio::task::spawn_blocking(move || parallel_walk(&root_pb, known_paths))
+        .await
+        .map_err(|e| Error::BadRoot {
+            path: root.to_path_buf(),
+            source: std::io::Error::other(format!("walker join failed: {e}")),
+        })?;
+    let walk_elapsed = walk_started.elapsed();
 
-        if let Some(resolved) = resolve(git, &candidate_cwd).await {
-            use std::collections::hash_map::Entry;
-            let mut s = seen.lock().await;
-            if let Entry::Vacant(e) = s.entry(resolved.wt) {
-                e.insert(());
-                drop(s);
-                emit_discovered(tx, &resolved);
-                on_resolved(resolved);
-            }
+    info!(
+        target: "mogitor::watch::discovery",
+        ?root,
+        candidates = candidates.len(),
+        elapsed_ms = walk_elapsed.as_millis() as u64,
+        "parallel walk complete"
+    );
+
+    // Sequential resolve: each rev-parse is bounded inside `BoundedClient`,
+    // which already enforces per-cwd serialization + global concurrency. A
+    // tight `await` loop is functionally equivalent to firing N futures.
+    for cwd in candidates {
+        if let Some(resolved) = resolve(git, &cwd).await {
+            try_emit(seen, tx, &mut on_resolved, resolved).await;
         }
     }
 
-    // Also probe `root` itself + each direct child directory in case the
-    // user pointed at a parent directory containing bare repos (which have
-    // no `.git` entry to find via the walker). We only descend one level
-    // here — submodules and nested clones should still be found via their
-    // `.git` entry above.
+    // Bare-repo extra pass. Bare repos have no `.git` entry the walker can
+    // find by name, so we explicitly probe `root` itself + each direct
+    // child directory. Anything found via the regular walk above will
+    // have been added to `seen` already and is short-circuited here.
     let mut bare_candidates: Vec<PathBuf> = vec![root.to_path_buf()];
     if let Ok(rd) = std::fs::read_dir(root) {
         for entry in rd.flatten() {
@@ -141,18 +162,116 @@ pub async fn scan_root(
         if let Some(resolved) = resolve(git, &candidate).await
             && resolved.is_bare
         {
-            use std::collections::hash_map::Entry;
-            let mut s = seen.lock().await;
-            if let Entry::Vacant(e) = s.entry(resolved.wt) {
-                e.insert(());
-                drop(s);
-                emit_discovered(tx, &resolved);
-                on_resolved(resolved);
-            }
+            try_emit(seen, tx, &mut on_resolved, resolved).await;
         }
     }
 
     Ok(())
+}
+
+/// Parallel `.git`-finder. Returns the list of candidate worktree CWDs
+/// (parent dirs of each `.git` entry found).
+///
+/// Synchronous and blocking — call from `spawn_blocking`.
+fn parallel_walk(root: &Path, known_paths: Arc<HashSet<PathBuf>>) -> Vec<PathBuf> {
+    let candidates: Arc<StdMutex<Vec<PathBuf>>> = Arc::new(StdMutex::new(Vec::new()));
+
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get().min(8))
+        .unwrap_or(4);
+
+    let mut wb = WalkBuilder::new(root);
+    let known_for_filter = known_paths;
+    wb.standard_filters(false)  // we want to see hidden `.git` entries
+        .hidden(false)
+        .git_ignore(false)
+        .follow_links(false)
+        .threads(threads)
+        .filter_entry(move |e| {
+            let name_bytes = e.file_name().as_encoded_bytes();
+            // Prune well-known waste at any depth.
+            if PRUNE_DIRS.contains(&name_bytes) {
+                return false;
+            }
+            // Re-scan optimisation: skip the entire subtree of a worktree
+            // we've already discovered. The walker is recursive, so this
+            // also prunes `<known>/.git`, `<known>/src`, etc. — anything
+            // beneath a known toplevel.
+            if known_for_filter.contains(e.path()) {
+                return false;
+            }
+            true
+        });
+
+    let cands_for_visitor = candidates.clone();
+    wb.build_parallel().run(|| {
+        let cands = cands_for_visitor.clone();
+        Box::new(move |entry| match entry {
+            Ok(e) => {
+                if e.file_name() == ".git" {
+                    // Submodule pre-filter: a `.git` underneath a `modules/`
+                    // path lives inside a parent repo's gitdir and is not a
+                    // top-level worktree.
+                    if e.path().components().any(|c| c.as_os_str() == "modules") {
+                        debug!(
+                            target: "mogitor::watch::discovery",
+                            path = ?e.path(),
+                            "skipping submodule gitdir"
+                        );
+                        return WalkState::Skip;
+                    }
+                    if let Some(parent) = e.path().parent()
+                        && let Ok(mut v) = cands.lock()
+                    {
+                        v.push(parent.to_path_buf());
+                    }
+                    // Don't descend into git internals (`refs/`, `objects/`,
+                    // `logs/`, `worktrees/`, …). Saves the millions-of-stats
+                    // failure mode of the v1 walker.
+                    WalkState::Skip
+                } else {
+                    WalkState::Continue
+                }
+            }
+            Err(err) => {
+                warn!(
+                    target: "mogitor::watch::discovery",
+                    error = %err,
+                    "walk error; continuing"
+                );
+                WalkState::Skip
+            }
+        })
+    });
+
+    // The visitor's Arc clone (`cands_for_visitor`) is still alive in this
+    // function scope, so `try_unwrap` would fail. Just drain the mutex.
+    let mut guard = candidates.lock().expect("walker mutex poisoned");
+    std::mem::take(&mut *guard)
+}
+
+/// Insert into `seen` and fan out via `on_resolved` only if the wt is new.
+/// The path stored in `seen` is the canonical toplevel (or gitdir for bare),
+/// which the next scan's `parallel_walk` uses to prune the subtree.
+async fn try_emit(
+    seen: &Mutex<HashMap<WtId, PathBuf>>,
+    tx: &broadcast::Sender<Event>,
+    on_resolved: &mut impl FnMut(ResolvedWorktree),
+    resolved: ResolvedWorktree,
+) {
+    use std::collections::hash_map::Entry;
+    let mut s = seen.lock().await;
+    if let Entry::Vacant(e) = s.entry(resolved.wt) {
+        // Use the canonical toplevel for prune (bare repos: gitdir).
+        let prune_key = resolved
+            .toplevel
+            .clone()
+            .unwrap_or_else(|| resolved.gitdir.clone());
+        e.insert(prune_key);
+        drop(s);
+        emit_discovered(tx, &resolved);
+        on_resolved(resolved);
+    }
 }
 
 fn emit_discovered(tx: &broadcast::Sender<Event>, r: &ResolvedWorktree) {
@@ -230,7 +349,7 @@ fn canonicalise(p: &Path) -> Option<PathBuf> {
 pub struct Discovery {
     pub git: BoundedClient,
     pub roots: Vec<PathBuf>,
-    pub seen: Arc<Mutex<HashMap<WtId, ()>>>,
+    pub seen: Arc<Mutex<HashMap<WtId, PathBuf>>>,
 }
 
 impl Discovery {
