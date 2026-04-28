@@ -1,0 +1,25 @@
+[package]
+name         = "mogitor-watch"
+version      = "0.0.0"
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+publish.workspace      = true
+
+[dependencies]
+mogitor-domain = { path = "../mogitor-domain" }
+mogitor-event  = { path = "../mogitor-event" }
+mogitor-git    = { path = "../mogitor-git" }
+tokio          = { workspace = true }
+notify         = { workspace = true }
+ignore         = { workspace = true }
+thiserror      = { workspace = true }
+tracing        = { workspace = true }
+serde          = { workspace = true }
+time           = { workspace = true }
+
+[dev-dependencies]
+tempfile       = { workspace = true }
+
+[lints]
+workspace = true

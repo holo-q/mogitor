@@ -1,0 +1,19 @@
+[package]
+name         = "mogitor-tui"
+version      = "0.0.0"
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+publish.workspace      = true
+
+[dependencies]
+mogitor-domain = { path = "../mogitor-domain" }
+mogitor-event  = { path = "../mogitor-event" }
+mogitor-state  = { path = "../mogitor-state" }
+ratatui        = { workspace = true }
+crossterm      = { workspace = true }
+tokio          = { workspace = true }
+tracing        = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,19 @@
+[package]
+name         = "mogitor-git"
+version      = "0.0.0"
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+publish.workspace      = true
+
+[dependencies]
+mogitor-domain = { path = "../mogitor-domain" }
+tokio          = { workspace = true }
+thiserror      = { workspace = true }
+tracing        = { workspace = true }
+
+[dev-dependencies]
+tempfile       = { workspace = true }
+
+[lints]
+workspace = true
