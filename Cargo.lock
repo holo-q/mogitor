@@ -918,6 +918,8 @@ dependencies = [
  "mogitor-event",
  "mogitor-state",
  "ratatui",
+ "smallvec",
+ "time",
  "tokio",
  "tracing",
 ]

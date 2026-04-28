@@ -14,6 +14,8 @@ ratatui        = { workspace = true }
 crossterm      = { workspace = true }
 tokio          = { workspace = true }
 tracing        = { workspace = true }
+smallvec       = { workspace = true }
+time           = { workspace = true }
 
 [lints]
 workspace = true
