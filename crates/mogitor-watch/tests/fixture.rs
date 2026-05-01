@@ -7,7 +7,7 @@
 
 #![allow(dead_code)]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -48,6 +48,38 @@ pub fn init_repo(dir: &Path) {
     std::fs::write(dir.join("README.md"), "hello\n").expect("write");
     run_in(dir, &["add", "README.md"]);
     run_in(dir, &["commit", "-m", "initial"]);
+}
+
+/// Initialise a repo shaped like a small real project instead of a one-file
+/// smoke fixture. This stays fully local and deterministic; no network clones,
+/// no dependency downloads. The goal is to make watcher tests exercise the kind
+/// of source/config/doc fan-out that compilers and agents actually read.
+pub fn init_sample_project(dir: &Path, name: &str) -> Vec<PathBuf> {
+    init_repo(dir);
+
+    let files = [
+        ("Cargo.toml", format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n")),
+        ("src/lib.rs", format!("pub fn {name}_answer() -> u32 {{ 42 }}\n")),
+        ("src/main.rs", format!("fn main() {{ println!(\"{name}\"); }}\n")),
+        ("tests/smoke.rs", format!("#[test]\nfn {name}_smoke() {{ assert_eq!(2 + 2, 4); }}\n")),
+        ("docs/notes.md", format!("# {name}\n\nlocal sampler project\n")),
+        ("config/example.toml", format!("name = \"{name}\"\n")),
+        ("scripts/check.sh", "cargo check\n".to_string()),
+    ];
+
+    let mut paths = vec![dir.join("README.md")];
+    for (rel, body) in files {
+        let path = dir.join(rel);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("mkdir sample tree");
+        }
+        std::fs::write(&path, body).expect("write sample file");
+        paths.push(path);
+    }
+
+    run_in(dir, &["add", "."]);
+    run_in(dir, &["commit", "-m", "add sampler tree"]);
+    paths
 }
 
 /// Wait until the predicate matches an event from the bus, or fail.

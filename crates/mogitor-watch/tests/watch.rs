@@ -15,7 +15,7 @@ use tempfile::TempDir;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
-use fixture::{drain_for, ensure_git, init_repo, run_in, wait_for};
+use fixture::{drain_for, ensure_git, init_repo, init_sample_project, run_in, wait_for};
 
 /// Build opts pointed at a single root with sane test defaults — short
 /// debounce so live deltas land within ~1s.
@@ -288,4 +288,62 @@ async fn tier2_ignores_file_reads() {
 
     cancel.cancel();
     let _ = handle.await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tier2_read_storm_across_sample_projects_does_not_ping() {
+    ensure_git();
+    let tmp = TempDir::new().unwrap();
+    let alpha = tmp.path().join("alpha");
+    let beta = tmp.path().join("beta");
+    std::fs::create_dir(&alpha).unwrap();
+    std::fs::create_dir(&beta).unwrap();
+    let alpha_files = init_sample_project(&alpha, "alpha");
+    let beta_files = init_sample_project(&beta, "beta");
+
+    let mut opts = opts_for(tmp.path());
+    opts.tier2 = Tier2Mode::On;
+    let (_tx, mut rx, cancel, handle) = spawn_watch(opts);
+
+    wait_for_discoveries(&mut rx, 2).await;
+    let _ = drain_for(&mut rx, Duration::from_millis(600)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    // A local stand-in for compiler/LSP/indexer behavior: read source, tests,
+    // docs, and config across multiple worktrees. Reads are not edit activity;
+    // this must not flash either project in the dashboard.
+    for _ in 0..8 {
+        for path in alpha_files.iter().chain(beta_files.iter()) {
+            let _ = std::fs::read(path).unwrap();
+        }
+    }
+
+    let after_reads = drain_for(&mut rx, Duration::from_millis(700)).await;
+    assert!(
+        after_reads
+            .iter()
+            .all(|e| !matches!(e.kind, EventKind::WorkTreeTouched { .. })),
+        "read storm must not emit WorkTreeTouched: {after_reads:#?}"
+    );
+
+    cancel.cancel();
+    let _ = handle.await;
+}
+
+async fn wait_for_discoveries(rx: &mut broadcast::Receiver<mogitor_event::Event>, count: usize) {
+    let fut = async {
+        let mut seen = 0usize;
+        while seen < count {
+            match rx.recv().await {
+                Ok(ev) if matches!(ev.kind, EventKind::WorktreeDiscovered { .. }) => {
+                    seen += 1;
+                }
+                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Closed) => panic!("bus closed"),
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), fut)
+        .await
+        .expect("timed out waiting for discovered worktrees");
 }
