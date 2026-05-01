@@ -11,7 +11,10 @@
 //!     Count directories. If count > `per_worktree_max_watches` →
 //!     `WatchDegraded { BudgetExceeded {..} }` and switch to polling.
 //!  4. Otherwise, install a recursive notify watch on the toplevel, debounce
-//!     events into `WorkTreeTouched` batches.
+//!     write/create/remove/rename events into `WorkTreeTouched` batches. Pure
+//!     reads (`Access`) are intentionally ignored: compilers, language servers,
+//!     and search tools read huge repo surfaces, and read traffic is not user
+//!     edit activity.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -25,7 +28,7 @@ use mogitor_event::{Event, EventKind};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, warn};
+use tracing::{debug, trace, warn};
 
 use crate::discovery::{ResolvedWorktree, is_prune_name};
 use crate::opts::Tier2Mode;
@@ -108,6 +111,27 @@ fn build_gitignore(top: &Path, gitdir: &Path) -> Gitignore {
     let _ = b.add(top.join(".gitignore"));
     let _ = b.add(gitdir.join("info").join("exclude"));
     b.build().unwrap_or_else(|_| Gitignore::empty())
+}
+
+/// True for notify events that only say "someone read or closed a file".
+///
+/// Tier-2 is an edit-heat source. Treating access events as touches made tools
+/// like `cargo check`, rust-analyzer, ripgrep, or backup/indexing jobs flash
+/// rows merely because they read files. Tier-1 has the same gate for gitdir
+/// reads; keep the two watcher tiers aligned.
+fn is_read_only_event(kind: &notify::EventKind) -> bool {
+    use notify::event::{AccessKind, AccessMode};
+
+    match kind {
+        // Linux/inotify commonly reports `Open(Any)` before both reads and
+        // writes; it is not a durable mutation edge. The useful write signal is
+        // `Close(Write)`, which means a write handle closed after possible data
+        // changes. Everything else in Access-space is read/open bookkeeping and
+        // should not flash a row.
+        notify::EventKind::Access(AccessKind::Close(AccessMode::Write)) => false,
+        notify::EventKind::Access(_) => true,
+        _ => false,
+    }
 }
 
 pub fn spawn(
@@ -209,6 +233,16 @@ async fn run(
                 let Some(res) = ev else { return; };
                 match res {
                     Ok(e) => {
+                        if is_read_only_event(&e.kind) {
+                            trace!(
+                                target: "mogitor::watch::tier2",
+                                wt = %wt.wt,
+                                kind = ?e.kind,
+                                paths = ?e.paths,
+                                "dropping read-only tier2 event"
+                            );
+                            continue;
+                        }
                         for p in e.paths {
                             if should_drop_event(&p, wt, &gitignore) { continue; }
                             buffered.insert(p);
@@ -224,6 +258,13 @@ async fn run(
             }
             _ = &mut tick, if !buffered.is_empty() => {
                 let paths: Vec<PathBuf> = buffered.drain().collect();
+                trace!(
+                    target: "mogitor::watch::tier2",
+                    wt = %wt.wt,
+                    count = paths.len(),
+                    paths = ?paths,
+                    "emitting WorkTreeTouched from notify transition"
+                );
                 let _ = tx.send(Event::new(
                     now_wall(), wt.wt, EventKind::WorkTreeTouched { paths },
                 ));
@@ -293,6 +334,13 @@ async fn run_polling(
                     }
                 }
                 if !touched.is_empty() {
+                    trace!(
+                        target: "mogitor::watch::tier2",
+                        wt = %wt.wt,
+                        count = touched.len(),
+                        paths = ?touched,
+                        "emitting WorkTreeTouched from polling mtime transition"
+                    );
                     let _ = tx.send(Event::new(
                         now_wall(), wt.wt,
                         EventKind::WorkTreeTouched { paths: touched },
@@ -317,3 +365,26 @@ fn emit_degraded(
     ));
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_only_notify_events_are_not_edit_activity() {
+        let kind = notify::EventKind::Access(notify::event::AccessKind::Any);
+        assert!(is_read_only_event(&kind));
+    }
+
+    #[test]
+    fn write_notify_events_are_edit_activity() {
+        let modify = notify::EventKind::Modify(notify::event::ModifyKind::Data(
+            notify::event::DataChange::Any,
+        ));
+        assert!(!is_read_only_event(&modify));
+
+        let close_write = notify::EventKind::Access(notify::event::AccessKind::Close(
+            notify::event::AccessMode::Write,
+        ));
+        assert!(!is_read_only_event(&close_write));
+    }
+}

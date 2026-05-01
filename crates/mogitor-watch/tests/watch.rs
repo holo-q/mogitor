@@ -257,3 +257,35 @@ async fn tier2_budget_exceeded_degrades() {
     cancel.cancel();
     let _ = handle.await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tier2_ignores_file_reads() {
+    ensure_git();
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("a");
+    std::fs::create_dir(&repo).unwrap();
+    init_repo(&repo);
+
+    let mut opts = opts_for(tmp.path());
+    opts.tier2 = Tier2Mode::On;
+    let (_tx, mut rx, cancel, handle) = spawn_watch(opts);
+
+    // Drain the discovery/prologue burst and give Tier-2 a beat to arm its
+    // recursive watch. The assertion below is about the read transition only.
+    let _ = wait_for(&mut rx, 5, |k| matches!(k, EventKind::HeadMoved { .. })).await;
+    let _ = drain_for(&mut rx, Duration::from_millis(250)).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    let read_path = repo.join("README.md");
+    let _ = std::fs::read_to_string(&read_path).unwrap();
+    let after_read = drain_for(&mut rx, Duration::from_millis(300)).await;
+    assert!(
+        after_read
+            .iter()
+            .all(|e| !matches!(e.kind, EventKind::WorkTreeTouched { .. })),
+        "pure file reads must not emit WorkTreeTouched: {after_read:#?}"
+    );
+
+    cancel.cancel();
+    let _ = handle.await;
+}

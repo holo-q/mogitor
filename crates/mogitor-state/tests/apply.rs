@@ -290,20 +290,27 @@ fn lock_changed_held_then_released() {
 }
 
 #[test]
-fn worktree_touched_caps_weight() {
-    // 20 paths → would be 100 raw, but capped at 50.
+fn worktree_touched_flashes_without_ranking_heat() {
+    // File-system touch batches are liveness, not ranking. A compiler or LSP
+    // can read/touch many files; the row should pulse and spark, but not outrank
+    // repos with canonical git activity like commits or index changes.
     let mut core = AppCore::new();
     let t0 = now_mono();
     let wall = now_wall();
     core.apply(&discovered_event(wall), t0);
+    let last = core.worktree(wt_id()).unwrap().last_event_at;
 
     let paths: Vec<PathBuf> = (0..20).map(|i| PathBuf::from(format!("f{i}"))).collect();
     let e = Event::new(wall, wt_id(), EventKind::WorkTreeTouched { paths });
     let t1 = t0 + Duration::from_secs(1);
     core.apply(&e, t1);
 
-    let h = core.worktree(wt_id()).unwrap().heat.now(t1);
-    assert!((h - 50.0).abs() < 1e-6, "expected capped heat 50, got {h}");
+    let w = core.worktree(wt_id()).unwrap();
+    let h = w.heat.now(t1);
+    assert!(h.abs() < 1e-6, "touches should not add ranking heat, got {h}");
+    assert_eq!(w.last_event_at, t1);
+    assert_ne!(w.last_event_at, last);
+    assert_eq!(w.spark.iter().sum::<u32>(), 1);
 }
 
 #[test]
@@ -321,4 +328,3 @@ fn tick_is_noop_and_does_not_alter_worktree() {
     // last_event_at is unchanged because Tick goes through the Noop path.
     assert_eq!(core.worktree(wt_id()).unwrap().last_event_at, last);
 }
-
