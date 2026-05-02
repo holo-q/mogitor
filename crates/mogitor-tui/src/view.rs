@@ -49,6 +49,9 @@ const BRANCH_WIDTH: usize = 16;
 /// Width of the diff-stat column (`+I -D F`).
 const DIFF_WIDTH: usize = 18;
 
+/// Width reserved for the short activity sparkline.
+const ACTIVITY_WIDTH: usize = 8;
+
 /// Render a complete frame. Pure on (`AppCore`, `UiState`, `now`).
 pub fn frame(f: &mut Frame<'_>, core: &AppCore, ui: &UiState, now: Mono) {
     let area = f.area();
@@ -111,14 +114,11 @@ pub(crate) fn leaderboard(
         .title(title)
         .border_style(border_style(ui.focus == FocusedPane::Leaderboard));
 
-    let lines: Vec<Line> = visible
-        .iter()
-        .enumerate()
-        .filter_map(|(i, id)| {
-            let w = core.worktree(*id)?;
-            Some(row_line(w, core, ui, i, now))
-        })
-        .collect();
+    let mut lines = vec![leaderboard_header_line()];
+    lines.extend(visible.iter().enumerate().filter_map(|(i, id)| {
+        let w = core.worktree(*id)?;
+        Some(row_line(w, core, ui, i, now))
+    }));
 
     let para = Paragraph::new(lines).block(block);
     f.render_widget(para, area);
@@ -142,7 +142,7 @@ fn row_line<'a>(
         DIFF_WIDTH,
     );
     let spark = sparkline(w);
-    let badges = badges_str(w, ui);
+    let flags = flags_str(w, ui);
 
     let pinned_marker = if ui.pinned.contains(&w.id) {
         "* "
@@ -152,7 +152,7 @@ fn row_line<'a>(
     let cursor_marker = if row_index == ui.cursor { "▶" } else { " " };
 
     let label = format!(
-        "{cursor_marker}{pinned_marker}{trend} {name} {branch} {diff_str} {spark}  {badges}"
+        "{cursor_marker}{pinned_marker}{trend} {name} {branch} {diff_str} {spark:<ACTIVITY_WIDTH$} {flags}"
     );
 
     let mut style = pulse_style(w, now);
@@ -163,6 +163,18 @@ fn row_line<'a>(
     }
 
     Line::from(Span::styled(label, style))
+}
+
+fn leaderboard_header_line() -> Line<'static> {
+    Line::from(Span::styled(
+        format!(
+            "    {:<NAME_WIDTH$} {:<BRANCH_WIDTH$} {:<DIFF_WIDTH$} {:<ACTIVITY_WIDTH$} flags",
+            "worktree", "branch", "diff", "activity",
+        ),
+        Style::default()
+            .fg(Color::Gray)
+            .add_modifier(Modifier::BOLD),
+    ))
 }
 
 /// Build the row's display name: path **relative to** the longest matching
@@ -282,7 +294,13 @@ fn sparkline(w: &Worktree) -> String {
         .collect()
 }
 
-fn badges_str(w: &Worktree, _ui: &UiState) -> String {
+/// Compact row flags:
+/// - L lock held
+/// - C conflict detected
+/// - ^N commits ahead of upstream
+/// - A attached agent/process
+/// - ! degraded watcher
+fn flags_str(w: &Worktree, _ui: &UiState) -> String {
     let mut s = String::new();
     if !w.locks.is_empty() {
         s.push('L');
@@ -437,7 +455,7 @@ pub(crate) fn footer(f: &mut Frame<'_>, area: Rect, ui: &UiState) {
         };
         vec![
             Line::from(format!(
-                "{mode}  sort:{}  pins:{}  diff:{}  log:{}{}",
+                "{mode}  sort:{}  pins:{}  diff:{}  log:{}{}  flags:L lock C conflict ^ahead A agent !watch",
                 sort_label(ui.sort),
                 ui.pinned.len(),
                 panel_state(ui.show_diff),

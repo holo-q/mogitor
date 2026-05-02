@@ -277,6 +277,14 @@ fn secondary_panels_are_hidden_by_default_and_toggle_visible() {
         !text.contains("Log"),
         "log panel should start hidden: {text}"
     );
+    assert!(
+        text.contains("activity"),
+        "leaderboard should label the activity sparkline column: {text}"
+    );
+    assert!(
+        text.contains("flags:L lock C conflict ^ahead A agent !watch"),
+        "footer should decode compact row flags: {text}"
+    );
 
     ui.update(Action::ToggleDiff, &core);
     assert!(ui.show_diff);
@@ -355,6 +363,10 @@ fn view_renders_to_test_backend() {
     assert!(
         !text.contains("Diff"),
         "Diff should not render by default:\n{text}"
+    );
+    assert!(
+        text.contains("worktree") && text.contains("activity") && text.contains("flags"),
+        "leaderboard column labels should render by default:\n{text}"
     );
     assert!(
         text.contains("main"),
