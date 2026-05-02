@@ -66,6 +66,8 @@ pub enum Action {
 
     // ── pane / mode ──────────────────────────────────────────────────────
     FocusPane(FocusedPane),
+    ToggleDiff,
+    ToggleLog,
     SetMode(Mode),
 
     // ── replay ───────────────────────────────────────────────────────────

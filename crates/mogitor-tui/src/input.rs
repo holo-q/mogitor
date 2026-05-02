@@ -19,7 +19,9 @@
 //! | `/`                 | BeginFilter                     |
 //! | `p`                 | PinSelected                     |
 //! | `P`                 | UnpinSelected                   |
-//! | `1`/`2`/`3`         | FocusPane(Leaderboard/Diff/Ticker) |
+//! | `d`                 | ToggleDiff                      |
+//! | `l`                 | ToggleLog                       |
+//! | `1`/`2`/`3`         | FocusPane(Leaderboard/Diff/Log) |
 //! | `o`                 | OpenSelectedInLazygit           |
 //! | `t`                 | JumpToSelectedTmuxPane          |
 //! | `e`                 | OpenSelectedInEditor            |
@@ -36,7 +38,13 @@ use crate::app::{FocusedPane, UiState};
 /// `None` if the event is not bound. Filter-edit mode short-circuits to text
 /// entry semantics.
 pub fn translate(event: Event, ui: &UiState) -> Option<Action> {
-    let Event::Key(KeyEvent { code, modifiers, kind, .. }) = event else {
+    let Event::Key(KeyEvent {
+        code,
+        modifiers,
+        kind,
+        ..
+    }) = event
+    else {
         // Mouse / resize / paste — not bound today.
         return None;
     };
@@ -81,9 +89,11 @@ fn translate_normal(code: KeyCode, modifiers: KeyModifiers) -> Option<Action> {
         KeyCode::Char('P') => Some(Action::UnpinSelected),
 
         // ── pane focus ───────────────────────────────────────────────────
+        KeyCode::Char('d') => Some(Action::ToggleDiff),
+        KeyCode::Char('l') => Some(Action::ToggleLog),
         KeyCode::Char('1') => Some(Action::FocusPane(FocusedPane::Leaderboard)),
         KeyCode::Char('2') => Some(Action::FocusPane(FocusedPane::Diff)),
-        KeyCode::Char('3') => Some(Action::FocusPane(FocusedPane::Ticker)),
+        KeyCode::Char('3') => Some(Action::FocusPane(FocusedPane::Log)),
 
         // ── side-effect intents ──────────────────────────────────────────
         KeyCode::Char('o') => Some(Action::OpenSelectedInLazygit),
@@ -94,11 +104,7 @@ fn translate_normal(code: KeyCode, modifiers: KeyModifiers) -> Option<Action> {
     }
 }
 
-fn translate_filter_edit(
-    code: KeyCode,
-    _modifiers: KeyModifiers,
-    buf: &str,
-) -> Option<Action> {
+fn translate_filter_edit(code: KeyCode, _modifiers: KeyModifiers, buf: &str) -> Option<Action> {
     match code {
         KeyCode::Esc => Some(Action::CancelFilter),
         KeyCode::Enter => Some(Action::CommitFilter),

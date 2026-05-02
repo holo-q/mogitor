@@ -10,6 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crossterm::event::{Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use mogitor_domain::{DiffStat, RepoId, Sha, Upstream, Wall, WtId, now_mono, now_wall};
 use mogitor_event::{Event, EventKind};
 use mogitor_state::AppCore;
@@ -72,11 +73,23 @@ fn fixture() -> (AppCore, mogitor_domain::Mono) {
     let wall = now_wall();
 
     core.apply(
-        &discovered(wall, wt_alpha(), repo_alpha(), "/repos/alpha/main", "/repos/alpha/.git"),
+        &discovered(
+            wall,
+            wt_alpha(),
+            repo_alpha(),
+            "/repos/alpha/main",
+            "/repos/alpha/.git",
+        ),
         t0,
     );
     core.apply(
-        &discovered(wall, wt_beta(), repo_beta(), "/repos/beta/feat", "/repos/beta/.git"),
+        &discovered(
+            wall,
+            wt_beta(),
+            repo_beta(),
+            "/repos/beta/feat",
+            "/repos/beta/.git",
+        ),
         t0,
     );
 
@@ -108,7 +121,11 @@ fn fixture() -> (AppCore, mogitor_domain::Mono) {
             wall,
             wt_alpha(),
             EventKind::DiffStatChanged {
-                stat: DiffStat { files: 3, insertions: 12, deletions: 4 },
+                stat: DiffStat {
+                    files: 3,
+                    insertions: 12,
+                    deletions: 4,
+                },
             },
         ),
         t2,
@@ -118,7 +135,10 @@ fn fixture() -> (AppCore, mogitor_domain::Mono) {
             wall,
             wt_beta(),
             EventKind::UpstreamCounted {
-                upstream: Upstream { ahead: 2, behind: 0 },
+                upstream: Upstream {
+                    ahead: 2,
+                    behind: 0,
+                },
             },
         ),
         t2,
@@ -203,7 +223,11 @@ fn filter_narrows_visible_list() {
     ui.update(Action::CommitFilter, &core);
 
     let filtered = ui.visible(&core, now);
-    assert_eq!(filtered.len(), 1, "filter 'main' should narrow to alpha/main");
+    assert_eq!(
+        filtered.len(),
+        1,
+        "filter 'main' should narrow to alpha/main"
+    );
     assert_eq!(filtered[0], wt_alpha());
 }
 
@@ -232,23 +256,110 @@ fn pinned_floats_to_top() {
 }
 
 #[test]
+fn secondary_panels_are_hidden_by_default_and_toggle_visible() {
+    let (core, now) = fixture();
+    let mut ui = UiState::new();
+
+    assert_eq!(ui.focus, FocusedPane::Leaderboard);
+    assert!(!ui.show_diff);
+    assert!(!ui.show_log);
+
+    let text = render_text(&core, &ui, now);
+    assert!(
+        text.contains("Leaderboard"),
+        "default view should keep the leaderboard: {text}"
+    );
+    assert!(
+        !text.contains("Diff"),
+        "diff panel should start hidden: {text}"
+    );
+    assert!(
+        !text.contains("Log"),
+        "log panel should start hidden: {text}"
+    );
+
+    ui.update(Action::ToggleDiff, &core);
+    assert!(ui.show_diff);
+    assert_eq!(ui.focus, FocusedPane::Diff);
+    let text = render_text(&core, &ui, now);
+    assert!(
+        text.contains("Diff"),
+        "diff toggle should reveal the panel: {text}"
+    );
+    assert!(
+        !text.contains("Log"),
+        "log should remain independently hidden: {text}"
+    );
+
+    ui.update(Action::ToggleLog, &core);
+    assert!(ui.show_log);
+    assert_eq!(ui.focus, FocusedPane::Log);
+    let text = render_text(&core, &ui, now);
+    assert!(
+        text.contains("Diff"),
+        "diff should stay visible after log opens: {text}"
+    );
+    assert!(
+        text.contains("Log"),
+        "log toggle should reveal the event log: {text}"
+    );
+
+    ui.update(Action::ToggleLog, &core);
+    assert!(!ui.show_log);
+    assert_eq!(ui.focus, FocusedPane::Leaderboard);
+
+    ui.update(Action::FocusPane(FocusedPane::Log), &core);
+    assert!(ui.show_log, "focusing Log should reveal it when hidden");
+    assert_eq!(ui.focus, FocusedPane::Log);
+
+    ui.update(Action::FocusPane(FocusedPane::Diff), &core);
+    ui.update(Action::ToggleDiff, &core);
+    assert!(!ui.show_diff);
+    assert_eq!(ui.focus, FocusedPane::Leaderboard);
+}
+
+#[test]
+fn input_maps_panel_toggles_without_stealing_ctrl_d_scroll() {
+    let ui = UiState::new();
+
+    assert_eq!(
+        mogitor_tui::input::translate(key('d', KeyModifiers::empty()), &ui),
+        Some(Action::ToggleDiff)
+    );
+    assert_eq!(
+        mogitor_tui::input::translate(key('l', KeyModifiers::empty()), &ui),
+        Some(Action::ToggleLog)
+    );
+    assert_eq!(
+        mogitor_tui::input::translate(key('d', KeyModifiers::CONTROL), &ui),
+        Some(Action::PageDown)
+    );
+    assert_eq!(
+        mogitor_tui::input::translate(key('3', KeyModifiers::empty()), &ui),
+        Some(Action::FocusPane(FocusedPane::Log))
+    );
+}
+
+#[test]
 fn view_renders_to_test_backend() {
     let (core, now) = fixture();
     let ui = UiState::new();
 
-    let backend = TestBackend::new(120, 40);
-    let mut term = Terminal::new(backend).unwrap();
-
-    term.draw(|f| mogitor_tui::view::frame(f, &core, &ui, now)).unwrap();
-
-    let buf = term.backend().buffer().clone();
-    let text = buffer_to_string(&buf);
+    let text = render_text(&core, &ui, now);
 
     // Header + a couple of branch names + footer hint should all appear.
-    assert!(text.contains("Leaderboard"), "missing 'Leaderboard' header in:\n{text}");
-    assert!(text.contains("Diff"), "missing 'Diff' header in:\n{text}");
-    assert!(text.contains("Ticker"), "missing 'Ticker' header in:\n{text}");
-    assert!(text.contains("main"), "expected branch 'main' to appear: {text}");
+    assert!(
+        text.contains("Leaderboard"),
+        "missing 'Leaderboard' header in:\n{text}"
+    );
+    assert!(
+        !text.contains("Diff"),
+        "Diff should not render by default:\n{text}"
+    );
+    assert!(
+        text.contains("main"),
+        "expected branch 'main' to appear: {text}"
+    );
     assert!(
         text.contains("feature"),
         "expected branch 'feature/x' to appear: {text}"
@@ -260,6 +371,26 @@ fn view_renders_to_test_backend() {
 }
 
 // ── tiny helpers ─────────────────────────────────────────────────────────
+
+fn render_text(core: &AppCore, ui: &UiState, now: mogitor_domain::Mono) -> String {
+    let backend = TestBackend::new(120, 40);
+    let mut term = Terminal::new(backend).unwrap();
+
+    term.draw(|f| mogitor_tui::view::frame(f, core, ui, now))
+        .unwrap();
+
+    let buf = term.backend().buffer().clone();
+    buffer_to_string(&buf)
+}
+
+fn key(c: char, modifiers: KeyModifiers) -> TermEvent {
+    TermEvent::Key(KeyEvent {
+        code: KeyCode::Char(c),
+        modifiers,
+        kind: KeyEventKind::Press,
+        state: crossterm::event::KeyEventState::empty(),
+    })
+}
 
 fn buffer_to_string(buf: &ratatui::buffer::Buffer) -> String {
     let area = buf.area();

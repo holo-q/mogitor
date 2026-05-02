@@ -7,15 +7,15 @@
 //! Layout (ASCII):
 //!
 //! ```text
-//! ┌─Leaderboard──────────────┬─Diff────────┐
+//! ┌─Leaderboard──────────────┬─Diff────────┐  Diff hidden until `d`
 //! │ ▲ repo/wt   main  +12 -3 │ no diff yet │
 //! │ ▼ repo/wt2  feat   +0 -0 │             │
 //! │ ...                      │             │
-//! ├─Ticker───────────────────┴─────────────┤
+//! ├─Log──────────────────────┴─────────────┤  Log hidden until `l`
 //! │ 12:34:01  alpha/main  HeadMoved        │
 //! │ 12:34:00  alpha/feat  IndexChanged     │
 //! ├────────────────────────────────────────┤
-//! │ q quit  s sort:Heat  / filter  …       │
+//! │ q quit  s sort:Heat  d diff  l log …   │
 //! └────────────────────────────────────────┘
 //! ```
 
@@ -53,27 +53,46 @@ const DIFF_WIDTH: usize = 18;
 pub fn frame(f: &mut Frame<'_>, core: &AppCore, ui: &UiState, now: Mono) {
     let area = f.area();
 
-    // Outer split: top body (leaderboard | diff), then ticker, then footer.
+    let visible = ui.visible(core, now);
+
+    // Secondary panels are opt-in. The default monitor should be calm: a broad
+    // spatial leaderboard first, with detail surfaces revealed only on demand.
+    let outer_constraints = if ui.show_log {
+        vec![
+            Constraint::Min(5),    // body
+            Constraint::Length(5), // log
+            Constraint::Length(2), // footer
+        ]
+    } else {
+        vec![
+            Constraint::Min(5),    // body
+            Constraint::Length(2), // footer
+        ]
+    };
     let outer = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Min(5),    // body
-            Constraint::Length(5), // ticker
-            Constraint::Length(2), // footer
-        ])
+        .constraints(outer_constraints)
         .split(area);
 
-    // Body split: leaderboard (~⅔) | diff (~⅓).
-    let body = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(66), Constraint::Percentage(34)])
-        .split(outer[0]);
+    if ui.show_diff {
+        // Body split: leaderboard (~⅔) | diff (~⅓).
+        let body = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(66), Constraint::Percentage(34)])
+            .split(outer[0]);
+        leaderboard(f, body[0], core, ui, &visible, now);
+        diff_pane(f, body[1], core, ui, &visible);
+    } else {
+        leaderboard(f, outer[0], core, ui, &visible, now);
+    }
 
-    let visible = ui.visible(core, now);
-    leaderboard(f, body[0], core, ui, &visible, now);
-    diff_pane(f, body[1], core, ui, &visible);
-    ticker(f, outer[1], core, ui);
-    footer(f, outer[2], ui);
+    let footer_area = if ui.show_log {
+        log_pane(f, outer[1], core, ui);
+        outer[2]
+    } else {
+        outer[1]
+    };
+    footer(f, footer_area, ui);
 }
 
 // ── leaderboard ──────────────────────────────────────────────────────────
@@ -86,11 +105,7 @@ pub(crate) fn leaderboard(
     visible: &[WtId],
     now: Mono,
 ) {
-    let title = format!(
-        "Leaderboard [{}] ({})",
-        sort_label(ui.sort),
-        visible.len()
-    );
+    let title = format!("Leaderboard [{}] ({})", sort_label(ui.sort), visible.len());
     let block = Block::default()
         .borders(Borders::ALL)
         .title(title)
@@ -129,7 +144,11 @@ fn row_line<'a>(
     let spark = sparkline(w);
     let badges = badges_str(w, ui);
 
-    let pinned_marker = if ui.pinned.contains(&w.id) { "* " } else { "  " };
+    let pinned_marker = if ui.pinned.contains(&w.id) {
+        "* "
+    } else {
+        "  "
+    };
     let cursor_marker = if row_index == ui.cursor { "▶" } else { " " };
 
     let label = format!(
@@ -196,9 +215,7 @@ fn fit_width(s: &str, width: usize) -> String {
 /// Linear flash intensity in [0, 1]: 1 right after `last_event_at`, fading to
 /// 0 over `FLASH_FADE_SECS`. This is the load-bearing time-to-color signal.
 fn flash_intensity(w: &Worktree, now: Mono) -> f32 {
-    let dt = now
-        .saturating_duration_since(w.last_event_at)
-        .as_secs_f32();
+    let dt = now.saturating_duration_since(w.last_event_at).as_secs_f32();
     (1.0 - dt / FLASH_FADE_SECS).clamp(0.0, 1.0)
 }
 
@@ -208,9 +225,13 @@ fn flash_intensity(w: &Worktree, now: Mono) -> f32 {
 fn pulse_style(w: &Worktree, now: Mono) -> Style {
     let i = flash_intensity(w, now);
     if i > 0.75 {
-        Style::default().fg(Color::White).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(Color::White)
+            .add_modifier(Modifier::BOLD)
     } else if i > 0.45 {
-        Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(Color::Yellow)
+            .add_modifier(Modifier::BOLD)
     } else if i > 0.20 {
         Style::default().fg(Color::Yellow)
     } else if i > 0.0 {
@@ -331,10 +352,13 @@ pub(crate) fn diff_pane(
     f.render_widget(para, area);
 }
 
-// ── ticker ───────────────────────────────────────────────────────────────
+// ── log ──────────────────────────────────────────────────────────────────
 
-pub(crate) fn ticker(f: &mut Frame<'_>, area: Rect, core: &AppCore, ui: &UiState) {
-    let block = Block::default().borders(Borders::ALL).title("Ticker");
+pub(crate) fn log_pane(f: &mut Frame<'_>, area: Rect, core: &AppCore, ui: &UiState) {
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title("Log")
+        .border_style(border_style(ui.focus == FocusedPane::Log));
     let inner = block.inner(area);
     f.render_widget(block, area);
 
@@ -413,13 +437,15 @@ pub(crate) fn footer(f: &mut Frame<'_>, area: Rect, ui: &UiState) {
         };
         vec![
             Line::from(format!(
-                "{mode}  sort:{}  pins:{}{}",
+                "{mode}  sort:{}  pins:{}  diff:{}  log:{}{}",
                 sort_label(ui.sort),
                 ui.pinned.len(),
+                panel_state(ui.show_diff),
+                panel_state(ui.show_log),
                 filter_hint,
             )),
             Line::from(
-                "q quit  j/k move  s sort  / filter  p pin  o lazygit  t tmux  e edit",
+                "q quit  j/k move  s sort  / filter  d diff  l log  p pin  o lazygit  t tmux  e edit",
             ),
         ]
     };
@@ -432,8 +458,14 @@ pub(crate) fn footer(f: &mut Frame<'_>, area: Rect, ui: &UiState) {
 
 fn border_style(focused: bool) -> Style {
     if focused {
-        Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(Color::Yellow)
+            .add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(Color::DarkGray)
     }
+}
+
+fn panel_state(show: bool) -> &'static str {
+    if show { "on" } else { "off" }
 }

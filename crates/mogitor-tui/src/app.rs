@@ -81,7 +81,7 @@ impl SortMode {
 pub enum FocusedPane {
     Leaderboard,
     Diff,
-    Ticker,
+    Log,
 }
 
 /// Pure UI state. No background tasks, no subscriptions, no I/O.
@@ -90,6 +90,11 @@ pub struct UiState {
     pub mode: Mode,
     pub sort: SortMode,
     pub focus: FocusedPane,
+    /// Secondary panels start hidden so unrelated activity does not constantly
+    /// pull the eye away from the spatial leaderboard. Hotkeys can reveal them
+    /// when the user wants detail.
+    pub show_diff: bool,
+    pub show_log: bool,
     /// Index into the currently-sorted, filtered, pinned-on-top leaderboard.
     pub cursor: usize,
     /// Active filter (substring, case-insensitive). `None` means "no filter".
@@ -116,6 +121,8 @@ impl UiState {
             mode: Mode::Live,
             sort: SortMode::Heat,
             focus: FocusedPane::Leaderboard,
+            show_diff: false,
+            show_log: false,
             cursor: 0,
             filter: None,
             filter_buf: String::new(),
@@ -232,7 +239,34 @@ impl UiState {
 
             // ── pane / mode ──────────────────────────────────────────────
             Action::FocusPane(p) => {
+                match p {
+                    FocusedPane::Leaderboard => {}
+                    FocusedPane::Diff => self.show_diff = true,
+                    FocusedPane::Log => self.show_log = true,
+                }
                 self.focus = p;
+                None
+            }
+            Action::ToggleDiff => {
+                self.show_diff = !self.show_diff;
+                self.focus = if self.show_diff {
+                    FocusedPane::Diff
+                } else if self.focus == FocusedPane::Diff {
+                    FocusedPane::Leaderboard
+                } else {
+                    self.focus
+                };
+                None
+            }
+            Action::ToggleLog => {
+                self.show_log = !self.show_log;
+                self.focus = if self.show_log {
+                    FocusedPane::Log
+                } else if self.focus == FocusedPane::Log {
+                    FocusedPane::Leaderboard
+                } else {
+                    self.focus
+                };
                 None
             }
             Action::SetMode(m) => {
@@ -251,21 +285,17 @@ impl UiState {
             }
 
             // ── side-effect intents ──────────────────────────────────────
-            Action::OpenSelectedInLazygit => self
-                .selected_id(core)
-                .and_then(|wt| {
-                    let toplevel = core.worktree(wt)?.toplevel.clone()?;
-                    Some(Command::OpenLazygit { wt, toplevel })
-                }),
-            Action::JumpToSelectedTmuxPane => self
-                .selected_id(core)
-                .map(|wt| Command::JumpTmux { wt }),
-            Action::OpenSelectedInEditor => self
-                .selected_id(core)
-                .and_then(|wt| {
-                    let path = core.worktree(wt)?.toplevel.clone()?;
-                    Some(Command::OpenEditor { path })
-                }),
+            Action::OpenSelectedInLazygit => self.selected_id(core).and_then(|wt| {
+                let toplevel = core.worktree(wt)?.toplevel.clone()?;
+                Some(Command::OpenLazygit { wt, toplevel })
+            }),
+            Action::JumpToSelectedTmuxPane => {
+                self.selected_id(core).map(|wt| Command::JumpTmux { wt })
+            }
+            Action::OpenSelectedInEditor => self.selected_id(core).and_then(|wt| {
+                let path = core.worktree(wt)?.toplevel.clone()?;
+                Some(Command::OpenEditor { path })
+            }),
 
             // ── tick (no-op for state; a redraw cue) ─────────────────────
             Action::Tick => None,
@@ -300,7 +330,10 @@ impl UiState {
                 .copied()
                 .filter(|p| rows.contains(p))
                 .collect();
-            let rest: Vec<WtId> = rows.into_iter().filter(|id| !pinned_present.contains(id)).collect();
+            let rest: Vec<WtId> = rows
+                .into_iter()
+                .filter(|id| !pinned_present.contains(id))
+                .collect();
             pinned_present.extend(rest);
             rows = pinned_present;
         }
@@ -367,8 +400,7 @@ fn row_matches_filter(w: &mogitor_state::Worktree, needle: &str, core: &AppCore)
     let branch = w.branch.as_deref().unwrap_or("");
     let composite = format!("{repo_basename}/{wt_basename}");
 
-    composite.to_lowercase().contains(needle)
-        || branch.to_lowercase().contains(needle)
+    composite.to_lowercase().contains(needle) || branch.to_lowercase().contains(needle)
 }
 
 /// Best-effort basename extraction. Returns "" rather than allocating on the
